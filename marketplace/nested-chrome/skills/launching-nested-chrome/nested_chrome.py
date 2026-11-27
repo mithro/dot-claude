@@ -74,6 +74,27 @@ def nested_dir(account):
     return os.path.expanduser(f"~/.config/chrome-nested-{slug(account)}")
 
 
+def cache_dir(dest):
+    """Chrome keeps the disk cache of a user-data-dir under ~/.config in
+    ~/.cache/<same relative path> (--disk-cache-dir does not stop that)."""
+    config = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    cache = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    rel = os.path.relpath(dest, config)
+    return None if rel.startswith("..") else os.path.join(cache, rel)
+
+
+def singleton_dir(dest):
+    """The /tmp/com.google.Chrome.XXXXXX dir holding this Chrome's
+    SingletonSocket; Chrome leaves it behind when stopped with SIGTERM."""
+    try:
+        target = os.readlink(os.path.join(dest, "SingletonSocket"))
+    except OSError:
+        return None
+    d = os.path.dirname(target)
+    ok = re.fullmatch(r"com\.google\.Chrome\.[A-Za-z0-9]{6}", os.path.basename(d))
+    return d if ok and os.path.dirname(d) == os.path.realpath(os.environ.get("TMPDIR") or "/tmp") else None
+
+
 def pick_profile(account, wanted=None):
     profiles = list(chrome_profiles())
     if wanted:
@@ -202,6 +223,7 @@ def save_state(dest, state):
 
 def stop_recorded(dest, state):
     """Stop what the state file recorded and remove it, whatever happens."""
+    sdir = singleton_dir(dest)  # read before Chrome exits
     try:
         for k in ("chrome", "clipbridge", "xephyr"):  # Chrome first so it saves its profile
             if not alive(state, k):
@@ -217,6 +239,8 @@ def stop_recorded(dest, state):
             else:
                 print(f"warning: {k} (pid {state[k]}) did not exit after SIGTERM", file=sys.stderr)
     finally:
+        if sdir and not alive(state, "chrome"):
+            shutil.rmtree(sdir, ignore_errors=True)
         try:
             os.remove(os.path.join(dest, STATE_FILE))
         except FileNotFoundError:
@@ -275,8 +299,10 @@ def cmd_start(args):
         print("cleaning up the previous run (Chrome had exited)")
         stop_recorded(dest, state)
 
-    if args.refresh and os.path.isdir(dest):
-        shutil.rmtree(dest)
+    if args.refresh:
+        for d in (dest, cache_dir(dest)):
+            if d and os.path.isdir(d):
+                shutil.rmtree(d)
     if not os.path.isdir(dest):
         # Build beside the final name and rename, so a failed copy never
         # leaves a half profile that the next start would reuse.

@@ -52,7 +52,7 @@ DISPLAY=:<n> import -window root -resize 60% shot.png   # look at it
 | Keep the default password store (no `--password-store=basic`) | Copied cookies are encrypted with the desktop keyring key; `basic` silently logs everything out |
 | Leave `--ozone-platform=x11` and unset `WAYLAND_DISPLAY` | Otherwise Chrome opens on the Wayland desktop, not in Xephyr |
 | Let the user type passwords; the clipboard bridge carries their paste both ways | Never ask for credentials in chat |
-| Re-copy only with `start --refresh` | It deletes logins made inside the nested browser |
+| Re-copy only with `start --refresh` | It deletes logins made inside the nested browser. To drop a copy by hand, delete both `~/.config/chrome-nested-<slug>` and `~/.cache/chrome-nested-<slug>` (Chrome's disk cache lives outside the user-data-dir) |
 | Stop with `stop` (process groups it started) | Never `pkill chrome` - that kills the user's browser |
 | Take the CDP port from `start` or `status`, every time | Chrome picks a free port per start. A guessed or remembered port may belong to another browser, and `cdp_eval.py` would run there with its cookies |
 
