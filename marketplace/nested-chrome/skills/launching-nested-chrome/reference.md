@@ -28,8 +28,10 @@ to use a nested Chrome.
 - No match? Use `start --fresh` (empty profile). The user signs in there.
   Never fall back to a profile of another account.
 - Profiles are `~/.config/chrome-nested-<account>[-cdp][-N]`; another one is
-  made when the existing ones are running with the wrong setup or stopped
-  responding. Nothing that runs is closed or replaced.
+  made when the existing ones are running with the wrong setup. Only a Chrome
+  proven hung (no answer on its own socket for 30 s) is ever restarted.
+- `start` opens its check tab only in the deviceId recorded for the profile
+  or, for a new profile, in IDs never seen connected before.
 - The copy carries everything else in that profile: website logins, saved
   passwords and history. Say so to the user before copying.
 

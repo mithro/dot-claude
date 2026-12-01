@@ -5,16 +5,17 @@ description: Use when a website must be driven with the Claude in Chrome tools a
 
 # Getting a nested Chrome
 
-Agents share Chromes that run in a nested X display, apart from the user's
-own browser, with a copy of the Claude account's Chrome profile. This skill
-answers one question: **which deviceId should this session use?**
+Agents share Chromes that are like the user's normal one (a copy of the Claude
+account's profile) but never disturb it: they run in a nested X display, so
+no window, tab or "is debugging this browser" bar appears where the user is
+working or typing. This skill answers one question: **which deviceId should
+this session use?**
 
 ```bash
 uv run python -I <this skill dir>/nested_chrome.py start
 ```
 
-It finds a working Chrome or launches one (3 to 45 s), proves that its Claude
-extension works, and ends with `deviceId=<id>`. Pass that to
+It ends with `deviceId=<id>`, proven to work (3 to 45 s). Pass that to
 `mcp__claude-in-chrome__select_browser`. Then forget this skill and work with
 the normal mcp__claude-in-chrome__ tools.
 
@@ -29,17 +30,35 @@ the normal mcp__claude-in-chrome__ tools.
 
 `start` takes no URL. Open pages with `navigate`.
 
-## If `start` exits 2
+## What `start` does
 
-The extension is not logged in. Ask the user to open the Claude extension in
-the nested window named in the message and log in, then run `start` again.
+| It finds | It does |
+|---|---|
+| a working Chrome | returns its deviceId |
+| a stopped or crashed profile | starts it and validates the extension |
+| a Chrome that stopped responding | fixes it: resumes, reopens its window, restarts it on the same profile if proven hung |
+| a Chrome with the wrong setup | leaves it alone and uses another profile |
+| no profile | makes one |
+| a login missing | exit 2, `NEEDS USER` |
 
-## Sharing
+Other sessions may be using any Chrome that runs. Run `stop` or
+`stop-display` only when the user asks for it.
 
-Other sessions may be using any Chrome that runs, so `start` closes none: if
-one has the wrong setup or stopped responding, it makes another profile and
-launches that. The user logs the extension in once per new profile. Run
-`stop` or `stop-display` only when the user asks for it.
+## `NEEDS USER` (exit 2): set it up with the user
+
+`start` has brought that Chrome to the front of the nested display and opened
+the pages to log in on. Work through it together:
+
+1. `DISPLAY=:<n> import -window root shot.png` and read it.
+2. Tell the user what is on screen and the one thing to do next (tick the
+   Cloudflare box, log in to claude.ai, click *Log in* in the extension,
+   answer a permission prompt). These clicks are the user's, never yours.
+3. When they are done, run `start` again. Exit 2 again: back to step 1.
+
+If the user closed the pages or reinstalled the extension, run `setup`.
+A screenshot that shows the extension logged in as another account, an error
+or a blank page: report it and debug that Chrome. Never switch to another
+browser from `list_connected_browsers` instead.
 
 ## What the tools cannot do
 

@@ -339,8 +339,21 @@ class Validate(Base):
     def test_returns_the_new_device(self):
         self.assertEqual(self.find(self.browsers(dev("old", 1), dev("new", 2))), "new")
 
-    def test_reconnected_device_counts_as_new(self):
-        self.assertEqual(self.find(self.browsers(dev("old", 9))), "old")
+    def test_known_browser_that_reconnects_is_never_touched(self):
+        # e.g. the user's own Chrome, reconnecting while we wait for ours
+        b = self.browsers(dev("old", 9), old=self.other)
+        with self.assertRaises(nc.NotConnected):
+            self.find(b)
+        self.assertEqual(set(b.log), {"list_connected_browsers"})
+
+    def test_profile_with_a_known_id_touches_only_that_id(self):
+        b = self.browsers(dev("mine", 2), dev("users", 3), users=self.other)
+        self.assertEqual(nc.find_device(b, [], self.dest, only="mine", timeout=0.2, poll=0.05, tab_timeout=0.3), "mine")
+        self.assertNotIn("users", b.tabs)
+
+    def test_known_id_found_even_if_connected_before(self):
+        b = self.browsers(dev("old", 1))
+        self.assertEqual(nc.find_device(b, [["old", 1]], self.dest, only="old", timeout=0.2, poll=0.05, tab_timeout=0.3), "old")
 
     def test_devices_connected_before_are_never_touched(self):
         b = self.browsers(dev("old", 1))
@@ -366,11 +379,6 @@ class Validate(Base):
         self.find(b)
         self.assertEqual(b.tabs["new"], [5])
 
-    def test_known_device_tried_first_so_later_browsers_are_left_alone(self):
-        b = self.browsers(dev("known", 2), dev("later", 3), later=self.other)
-        self.assertEqual(nc.find_device(b, [], self.dest, first="known", timeout=0.2, poll=0.05, tab_timeout=0.3), "known")
-        self.assertNotIn("later", b.tabs)
-
     def test_devices_of_our_other_chromes_are_left_alone(self):
         b = self.browsers(dev("mine", 2), dev("other", 3), other=self.other)
         self.assertEqual(nc.find_device(b, [], self.dest, skip={"other"}, timeout=0.2, poll=0.05, tab_timeout=0.3), "mine")
@@ -392,6 +400,7 @@ class Slots(Base):
         super().setUp()
         os.makedirs(os.path.join(self.root, "run"))
         self.launched, self.ok, self.asked, self.procs = [], {}, [], []
+        self.opened, self.raised, self.window, self.hung, self.killed = [], [], True, False, []
         def launch(dest, account, args):
             self.launched.append(os.path.basename(dest))
             os.makedirs(dest, exist_ok=True)
@@ -399,25 +408,40 @@ class Slots(Base):
         def validate(dest, state, timeout, others=()):
             name = os.path.basename(dest)
             self.asked.append(name)
+            if isinstance(self.ok.get(name), list):
+                return self.ok[name].pop(0) or self.fail_connect()
             if not self.ok.get(name):
                 raise nc.NotConnected("no")
             return self.ok[name]
         self.addCleanup(setattr, nc, "CONFIG_DIR", nc.CONFIG_DIR)
         nc.CONFIG_DIR = self.root
         for name, fake in (("display_dir", lambda: os.path.join(self.root, "run")), ("launch", launch),
-                           ("validate", validate), ("server_display", lambda: 77)):
+                           ("validate", validate), ("server_display", lambda: 77),
+                           ("chrome_ask", self.ask), ("window_up", lambda *a: self.window), ("raise_window", lambda *a: self.raised.append(a)),
+                           ("HUNG_AFTER", 0.2)):
             self.addCleanup(setattr, nc, name, getattr(nc, name))
             setattr(nc, name, fake)
         self.addCleanup(self.none_closed)
         self.base = "chrome-nested-me-example-invalid"
 
+    def fail_connect(self):
+        raise nc.NotConnected("no")
+
     def none_closed(self):
-        dead = [p for p in self.procs if p.poll() is not None]
+        dead = [p for p in self.procs if p.poll() is not None and p not in self.killed]
         for p in self.procs:
             if p.poll() is None:
                 os.killpg(p.pid, 9)
             p.wait()
         self.assertEqual(dead, [], "start closed a running Chrome")
+
+    def ask(self, dest, *args, timeout=None):
+        if self.hung:
+            return False
+        self.opened.extend(a for a in args if a != "--no-startup-window")
+        if args == ("--new-window",):
+            self.window = True
+        return True
 
     def process(self, dest, cdp, drop=None, extra=(), display=77, device=None):
         cmd = [c for c in nc.chrome_command(dest, "10x10", None, cdp) if c != drop] + list(extra)
@@ -426,6 +450,7 @@ class Slots(Base):
         state = {"account": ME, "display": display, "port": None, "ws_path": None, "cdp": cdp,
                  "boot_id": nc.boot_id(), "starts": {}, "device": device}
         nc.record(dest, state, "chrome", p.pid)
+        threading.Thread(target=p.wait, daemon=True).start()
         return state
 
     def running(self, suffix="", cdp=False, ok=None, **kw):
@@ -501,28 +526,98 @@ class Slots(Base):
         self.running("-cdp", cdp=True, ok="C")
         self.assertEqual(self.start(cdp=True), "deviceId=C")
 
-    def test_stopped_responding_left_running_and_another_started(self):
+    OPTIONS = f"chrome-extension://{nc.CLAUDE_EXT}/options.html"
+
+    def test_not_responding_is_not_routed_around(self):
         self.running(device="A")
+        self.assertEqual((self.start(fails=True)[0], self.launched), (2, []))
+
+    def test_recovers_by_itself_on_second_look(self):
+        self.running(ok=[None, "A"], device="A")
+        self.assertEqual(self.start(), "deviceId=A")
+        self.assertEqual((self.launched, self.opened), ([], []))
+
+    def test_suspended_process_is_resumed(self):
+        self.running(ok=[None, "A"], device="A")
+        os.killpg(self.procs[0].pid, 19)
+        self.start()
+        with open(f"/proc/{self.procs[0].pid}/stat") as f:
+            self.assertNotEqual(f.read().rsplit(")", 1)[1].split()[0], "T")
+
+    def test_lost_window_is_reopened(self):
+        self.running(ok=[None, "A"], device="A")
+        self.window = False
+        self.start()
+        self.assertEqual(self.opened, ["--new-window"])
+
+    def test_hung_chrome_is_restarted_on_its_own_profile(self):
+        self.running(ok=[None, "A"], device="A")
+        self.hung, self.killed = True, list(self.procs)
+        self.assertEqual(self.start(), "deviceId=A")
+        self.assertEqual(self.launched, [self.base])
+        self.procs[0].wait(5)
+
+    def test_answering_chrome_is_never_restarted(self):
+        self.running(device="A")
+        self.start(fails=True)
+        self.assertEqual(self.launched, [])   # none_closed checks the rest
+
+    def test_hung_chrome_with_the_wrong_setup_is_left_alone(self):
+        self.running(device="A", drop="--disable-sync")
+        self.hung = True
         self.new("-2")
         self.assertEqual(self.start(), "deviceId=NEW")
-        self.assertEqual(self.launched, [self.base + "-2"])
+
+    def test_logged_out_raises_the_window_and_opens_the_login(self):
+        self.running(device="A")
+        self.start(fails=True)
+        self.assertEqual((self.opened, len(self.raised)), ([self.OPTIONS], 1))
+
+    def test_new_profile_opens_claude_ai_then_the_extension_in_front(self):
+        self.start(fails=True)
+        self.assertEqual((self.opened, len(self.raised)), (["https://claude.ai/login", self.OPTIONS], 1))
+
+    def test_asking_again_does_not_open_the_pages_again(self):
+        self.running(device="A")
+        self.start(fails=True)
+        self.start(fails=True)
+        self.assertEqual((self.opened, len(self.raised)), ([self.OPTIONS], 2))
+
+    def test_setup_opens_the_pages_again(self):
+        self.running(device="A")
+        self.start(fails=True)
+        class Args:
+            account, instance = ME, None
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            nc.cmd_setup(Args)
+        self.assertEqual(self.opened.count(self.OPTIONS), 2)
+
+    def test_working_second_chrome_returned_when_first_needs_a_login(self):
+        self.running(device="A")
+        self.running("-2", ok="B")
+        self.assertEqual(self.start(), "deviceId=B")
+        self.assertEqual(self.opened, [])
+
+    def test_working_chrome_gets_no_pages_and_is_not_raised(self):
+        self.running(ok="A")
+        self.start()
+        self.assertEqual((self.opened, self.raised), ([], []))
+
+    def test_device_id_kept_with_the_profile(self):
+        self.running(ok="A")
+        self.start()
+        self.assertEqual(nc.meta(os.path.join(self.root, self.base))["device"], "A")
 
     def test_never_logged_in_asks_the_user_instead_of_piling_up_profiles(self):
         self.running()
         code, out = self.start(fails=True)
         self.assertEqual((code, self.launched), (2, []))
-        self.assertIn("log", out)
+        self.assertIn("NEEDS USER", out)
 
     def test_new_one_not_logged_in_exits_2_and_stays_running(self):
         code, out = self.start(fails=True)
         self.assertEqual((code, self.launched), (2, [self.base]))
         self.assertNotIn("deviceId=", out)
-
-    def test_failed_validation_is_remembered(self):
-        self.running(device="A")
-        self.start(fails=True)   # A stopped responding, the new one needs a login
-        self.start(fails=True)
-        self.assertEqual(self.launched, [self.base + "-2"])
 
     def test_asked_source_must_match(self):
         self.running(ok="A")
