@@ -95,5 +95,8 @@ DISPLAY=:<n> import -window root -resize 60% shot.png   # look at it
   real Chrome may be writing it (`start` warns when it is running). If the
   nested browser comes up logged out, close the real Chrome and run
   `start --refresh`.
+- **Nested browser missing from `list_connected_browsers`.** Open the Claude
+  extension in the nested window. If it shows *Log in*, the user logs it in
+  there: the extension's login does not reliably survive copying.
 - **Typing lost right after launch.** Wait for the page to load and click
   into the field again before concluding paste is broken.
