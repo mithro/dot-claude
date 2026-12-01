@@ -213,6 +213,7 @@ class InstallExtension(Base):
             setattr(nc, name, fake)
         class Args:
             account, profile, fresh, refresh, size, cdp, port, timeout = ME, None, False, False, "10x10", False, None, 1
+            purpose = None
         with self.assertRaises(InterruptedError):
             nc.cmd_start(Args)
         self.assertEqual(self.result()["disable_reasons"], [])
@@ -264,6 +265,7 @@ class CleanStart(Base):
             setattr(nc, name, fake)
         class Args:
             account, profile, fresh, refresh, size, cdp, port, timeout = ME, None, False, False, "10x10", False, None, 1
+            purpose = None
         with self.assertRaises(InterruptedError), contextlib.redirect_stderr(io.StringIO()):
             nc.cmd_start(Args)
         self.assertEqual([s for s in os.listdir(d) if s.startswith("Sessions")], [])
@@ -510,7 +512,7 @@ class Slots(Base):
         for name, fake in (("display_dir", lambda: os.path.join(self.root, "run")), ("launch", launch),
                            ("check", check), ("server_display", lambda: 77),
                            ("chrome_ask", self.ask), ("window_up", lambda *a: self.window), ("raise_window", lambda *a: self.raised.append(a)),
-                           ("HUNG_AFTER", 0.2)):
+                           ("HUNG_AFTER", 0.2), ("close_windows", lambda *a: None)):
             self.addCleanup(setattr, nc, name, getattr(nc, name))
             setattr(nc, name, fake)
         self.addCleanup(self.none_closed)
@@ -560,7 +562,8 @@ class Slots(Base):
     def start(self, fails=False, **kw):
         class Args:
             account, profile, fresh, refresh, size = ME, None, False, False, "10x10"
-            cdp, port, timeout = False, None, 1
+            purpose = None
+            cdp, port, timeout, purpose = False, None, 1, None
         for k, v in kw.items():
             setattr(Args, k, v)
         out = io.StringIO()
@@ -769,6 +772,165 @@ class Slots(Base):
         self.records()
         self.start()
         self.assertEqual(self.left(), ["a", "b", "c"])
+
+    # Single-purpose profiles
+    PURPOSE = "chrome-purpose-discord"
+
+    def purpose(self, ok=None, run=True, **kw):
+        dest = os.path.join(self.root, self.PURPOSE)
+        os.makedirs(dest)
+        self.ok[self.PURPOSE] = ok
+        write_json(os.path.join(dest, nc.SOURCE_FILE), {"profile": None, "purpose": "discord", "device": ok})
+        if run:
+            self.process(dest, False, device=ok, **kw)
+
+    def test_purpose_gets_its_own_chrome(self):
+        self.running(ok="A")
+        self.purpose(ok="D")
+        self.assertEqual(self.start(purpose="discord"), "deviceId=D")
+        self.assertEqual(self.launched, [])
+
+    def test_general_start_never_gets_a_purpose_chrome(self):
+        self.purpose(ok="D")
+        self.new("")
+        self.assertEqual(self.start(), "deviceId=NEW")
+        self.assertNotIn(self.PURPOSE, self.asked)
+
+    def test_stopped_purpose_profile_is_started(self):
+        self.purpose(ok="D", run=False)
+        self.assertEqual(self.start(purpose="discord"), "deviceId=D")
+        self.assertEqual(self.launched, [self.PURPOSE])
+
+    def test_unknown_purpose_is_not_created_by_accident(self):
+        code, _ = self.start(fails=True, purpose="dicsord")
+        self.assertIn("--fresh", code)
+        self.assertEqual(self.launched, [])
+
+    def test_purpose_created_when_asked(self):
+        self.ok[self.PURPOSE] = "D"
+        self.assertEqual(self.start(purpose="discord", fresh=True), "deviceId=D")
+
+    def test_purpose_with_wrong_setup_gets_no_second_profile(self):
+        # its logins exist only once; it is left running and the user decides
+        self.purpose(ok="D", drop="--disable-sync")
+        code, _ = self.start(fails=True, purpose="discord")
+        self.assertIn("setup", str(code))
+        self.assertEqual(self.launched, [])
+
+    def test_purpose_is_never_a_copy_refreshed_or_debugged(self):
+        self.purpose(ok="D", run=False)
+        for kw in ({"refresh": True}, {"profile": "Default"}, {"cdp": True}, {"port": 1234}):
+            self.assertIn("purpose", str(self.start(fails=True, purpose="discord", **kw)[0]), kw)
+        self.assertEqual(self.launched, [])
+
+    def test_odd_purpose_names_refused(self):
+        for name in ("../x", "A b", "", "-", "x" * 60):
+            self.assertTrue(self.start(fails=True, purpose=name, fresh=True), name)
+        self.assertEqual(self.launched, [])
+
+    def test_hung_purpose_chrome_restarted_on_its_own_profile(self):
+        self.purpose()
+        self.ok[self.PURPOSE] = [None, "D"]
+        self.hung, self.killed = True, list(self.procs)
+        self.assertEqual(self.start(purpose="discord"), "deviceId=D")
+        self.assertEqual(self.launched, [self.PURPOSE])
+
+    def test_purpose_login_missing_asks_the_user(self):
+        self.purpose(ok=None)
+        self.assertEqual(self.start(fails=True, purpose="discord")[0], 2)
+
+    def test_purpose_ids_are_never_taken_for_a_general_profile(self):
+        self.purpose(ok="D")
+        seen = []
+        def check(dest, state, account, args, timeout, others):
+            seen.append(others)
+            return state, "NEW"
+        nc.check = check
+        self.start()
+        self.assertIn("D", seen[0])
+
+    def test_status_and_stop_know_purpose_chromes(self):
+        self.purpose(ok="D")
+        self.killed = list(self.procs)
+        out = io.StringIO()
+        class Args: account, instance = ME, self.PURPOSE
+        with contextlib.redirect_stdout(out):
+            nc.cmd_status(Args)
+            nc.cmd_stop(Args)
+        self.assertIn(self.PURPOSE + " running", out.getvalue())
+        self.procs[0].wait(5)
+
+    # Closing
+    def test_stop_closes_windows_before_signalling(self):
+        self.running(ok="A")
+        self.killed = list(self.procs)
+        log = []
+        nc.close_windows = lambda d, pid: log.append((d, pid, self.procs[0].poll()))
+        self.quiet(nc.cmd_stop)
+        self.assertEqual(log, [(77, self.procs[0].pid, None)])
+
+    def test_stop_display_closes_every_chrome_first(self):
+        self.running(ok="A")
+        self.purpose(ok="D")
+        self.killed = list(self.procs)
+        nc.save_state(nc.display_dir(), {"display": 77})
+        real, log = nc.alive, []
+        self.addCleanup(setattr, nc, "alive", real)
+        nc.alive = lambda st, key: True if key == "xephyr" else real(st, key) if key == "chrome" else False
+        nc.close_windows = lambda d, pid: log.append(pid)
+        stop = nc.stop_recorded
+        self.addCleanup(setattr, nc, "stop_recorded", stop)
+        nc.stop_recorded = lambda dest, st, keys: stop(dest, st, keys) if keys == nc.BROWSER_KEYS else log.append("display")
+        self.quiet(nc.cmd_stop_display)
+        self.assertEqual((set(log[:-1]), log[-1]), ({p.pid for p in self.procs}, "display"))
+
+    # Adopting an existing dedicated profile
+    def adopt(self, src, device="D", name="discord"):
+        class Args: account, directory, purpose = ME, src, name
+        Args.device = device
+        with contextlib.redirect_stdout(io.StringIO()):
+            nc.cmd_adopt(Args)
+
+    def old(self):
+        src = os.path.join(self.root, "old-discord")
+        os.makedirs(os.path.join(src, "Default"))
+        write_json(os.path.join(src, "Default", "Preferences"), {"keep": 1})
+        return src
+
+    def test_adopt_moves_the_profile_and_keeps_its_id(self):
+        src = self.old()
+        self.adopt(src)
+        dest = os.path.join(self.root, self.PURPOSE)
+        self.assertFalse(os.path.exists(src))
+        self.assertEqual(nc.meta(dest), {"profile": None, "purpose": "discord", "device": "D"})
+        with open(os.path.join(dest, "Default", "Preferences")) as f:
+            self.assertEqual(json.load(f), {"keep": 1})
+
+    def test_adopt_refuses_a_profile_in_use(self):
+        src = self.old()
+        os.symlink("host-1", os.path.join(src, "SingletonLock"))
+        with self.assertRaises(SystemExit):
+            self.adopt(src)
+        self.assertTrue(os.path.isdir(src))
+
+    def test_adopt_refuses_to_overwrite(self):
+        self.purpose(ok="D", run=False)
+        src = self.old()
+        with self.assertRaises(SystemExit):
+            self.adopt(src)
+        self.assertTrue(os.path.isdir(src))
+
+    def test_adopt_refuses_the_users_own_chrome_and_non_profiles(self):
+        os.makedirs(os.path.join(nc.CHROME_DIR, "Default"))
+        write_json(os.path.join(nc.CHROME_DIR, "Default", "Preferences"), {})
+        empty = os.path.join(self.root, "empty")
+        os.makedirs(empty)
+        link = os.path.join(self.root, "link")
+        os.symlink(nc.CHROME_DIR, link)
+        for src in (nc.CHROME_DIR, link, os.path.join(nc.CHROME_DIR, "Default"), empty, os.path.join(self.root, "none")):
+            with self.assertRaises(SystemExit):
+                self.adopt(src)
+        self.assertTrue(os.path.isdir(os.path.join(nc.CHROME_DIR, "Default")))
 
     def test_device_id_kept_with_the_profile(self):
         self.running(ok="A")
@@ -979,6 +1141,7 @@ class Scrub(Base):
             setattr(nc, name, fake)
         class Args:
             account, profile, fresh, refresh, cdp, port = ME, None, False, False, False, None
+            purpose = None
         with self.assertRaises(SystemExit), contextlib.redirect_stdout(io.StringIO()):
             nc.cmd_start(Args)
         self.assertFalse(os.path.exists(dest) or os.path.exists(dest + ".partial"))

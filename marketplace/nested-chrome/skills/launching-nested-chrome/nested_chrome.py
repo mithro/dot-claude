@@ -12,6 +12,8 @@ bridge lets the user copy on the desktop and paste in the nested browser
     nested_chrome.py profiles               list profiles, mark the match
     nested_chrome.py start                  print the deviceId of a working nested Chrome,
                                             starting one if there is none
+    nested_chrome.py start --purpose NAME   the single-purpose profile NAME
+    nested_chrome.py adopt DIR --purpose NAME [--device ID]
     nested_chrome.py setup [INSTANCE]       show the user its login pages again
     nested_chrome.py status                 show what is running
     nested_chrome.py stop [INSTANCE]        stop that Chrome, leave the nested display open
@@ -24,6 +26,7 @@ xclip, xdotool and google-chrome.
 
 import argparse
 import contextlib
+import ctypes
 import fcntl
 import json
 import os
@@ -161,6 +164,23 @@ def instances(account, cdp):
         if m and os.path.isdir(os.path.join(CONFIG_DIR, name)):
             found.append((int(m.group(1) or 1), os.path.join(CONFIG_DIR, name)))
     return [d for _, d in sorted(found)]
+
+
+def purpose_dir(name):
+    """User-data-dir of a single-purpose profile: fresh, with logins for one
+    purpose only. There is one of each, as its logins exist nowhere else."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", name):
+        sys.exit(f"error: not a purpose name: {name!r} (use a-z, 0-9 and -)")
+    return os.path.join(CONFIG_DIR, f"chrome-purpose-{name}")
+
+
+def all_profiles(account):
+    """Every profile this script manages: the account's general-purpose ones
+    and the single-purpose ones."""
+    return (instances(account, False) + instances(account, True)
+            + sorted(d for d in (os.path.join(CONFIG_DIR, n) for n in os.listdir(CONFIG_DIR))
+                     if os.path.basename(d).startswith("chrome-purpose-")
+                     and not d.endswith(".partial") and os.path.isdir(d)))
 
 
 def meta(dest):
@@ -444,6 +464,42 @@ BROWSER_KEYS = ("chrome",)
 SERVER_KEYS = ("clipbridge", "xephyr")
 
 
+class ClientMessage(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_int), ("serial", ctypes.c_ulong), ("send_event", ctypes.c_int),
+                ("display", ctypes.c_void_p), ("window", ctypes.c_ulong), ("message_type", ctypes.c_ulong),
+                ("format", ctypes.c_int), ("data", ctypes.c_long * 5), ("pad", ctypes.c_long * 24)]
+
+
+def close_windows(display, pid, timeout=10):
+    """Close this Chrome as the X button of its window does, so that pages run
+    their unload handlers: SIGTERM skips them, and sites that save their login
+    there (Discord) come back logged out."""
+    ids = chrome_windows(display, pid)
+    if not ids:
+        return
+    x = ctypes.CDLL("libX11.so.6")
+    x.XOpenDisplay.restype, x.XInternAtom.restype = ctypes.c_void_p, ctypes.c_ulong
+    d = x.XOpenDisplay(f":{display}".encode())
+    if not d:
+        return
+    d = ctypes.c_void_p(d)
+    for w in ids:
+        m = ClientMessage(type=33, window=w, message_type=x.XInternAtom(d, b"WM_PROTOCOLS", 0), format=32)
+        m.data[0] = x.XInternAtom(d, b"WM_DELETE_WINDOW", 0)
+        x.XSendEvent(d, ctypes.c_ulong(w), 0, ctypes.c_long(0), ctypes.byref(m))
+    x.XCloseDisplay(d)
+    end = time.time() + timeout
+    while proc_start(pid) and chrome_windows(display, pid) and time.time() < end:
+        time.sleep(0.2)
+    time.sleep(1)  # it writes what the pages saved
+
+
+def close_chrome(dest, state):
+    if alive(state, "chrome") and not proc_stopped(state["chrome"]):
+        close_windows(state["display"], state["chrome"])
+    stop_recorded(dest, state, BROWSER_KEYS)
+
+
 def stop_recorded(dest, state, keys):
     """Stop what the state file recorded and remove it, whatever happens."""
     sdir = singleton_dir(dest)  # read before Chrome exits
@@ -676,7 +732,7 @@ def identify(dest, state, account, args, skip, timeout):
             raise NotConnected("the extension did not connect to Claude Code")
         print(f"{os.path.basename(dest)}: new extension connected; restarting this Chrome once to learn which ID is its own")
         try:
-            stop_recorded(dest, state, BROWSER_KEYS)
+            close_chrome(dest, state)
             gone = wait(IDENTIFY_WAIT, lambda now: new - now)
         finally:
             state = launch(dest, account, args)
@@ -859,6 +915,12 @@ def chrome_ask(dest, *args, timeout=10):
             return False
 
 
+def chrome_windows(display, pid):
+    out = subprocess.run(["xdotool", "search", "--all", "--onlyvisible", "--pid", str(pid), "--class", "google-chrome"],
+                         env={**os.environ, "DISPLAY": f":{display}"}, capture_output=True, text=True).stdout
+    return [int(w) for w in out.split()]
+
+
 def raise_window(display, pid):
     """Put this Chrome's windows on top of the nested display."""
     env = {**os.environ, "DISPLAY": f":{display}"}
@@ -907,18 +969,31 @@ def repair(dest, state, account, args):
 def start(account, args):
     """Other sessions may be using any Chrome that runs: one with the wrong
     setup is left alone, one with the right setup is fixed, not replaced."""
-    existing = instances(account, args.cdp)
-    first = nested_dir(account, args.cdp)
+    if args.purpose is not None:
+        first = purpose_dir(args.purpose)
+        if args.refresh or args.profile or args.cdp:
+            sys.exit("error: a single-purpose profile is never a copy, refreshed or debugged")
+        if not os.path.isdir(first) and not args.fresh:
+            sys.exit(f"error: there is no single-purpose profile {args.purpose!r}; `status` lists them. "
+                     "If the user asked for a new one, add --fresh")
+        args.fresh = True
+        existing = [first] if os.path.isdir(first) else []
+    else:
+        existing = instances(account, args.cdp)
+        first = nested_dir(account, args.cdp)
     states = {d: load_state(d) for d in existing}
     up = [d for d in existing if states[d] and alive(states[d], "chrome")]
     if args.refresh and first in up:
         sys.exit(f"error: {os.path.basename(first)} is running; --refresh would delete its profile")
-    known = {d: meta(d).get("device") for d in instances(account, False) + instances(account, True)}
+    known = {d: meta(d).get("device") for d in all_profiles(account)}
     others = lambda dest: {v for d, v in known.items() if d != dest and v}
     waiting = None
     for d in [] if args.refresh else up:
         why = wrong_setup(states[d], d, args) if source_matches(d, args) else "it is a copy of another profile"
         if why:
+            if args.purpose is not None:
+                sys.exit(f"error: {os.path.basename(d)} runs with the wrong setup: {why}. Its logins exist only "
+                         "there, so there is no second one; ask the user before you `stop` it.")
             print(f"leaving {os.path.basename(d)} alone: {why}")
             continue
         state = states[d]
@@ -943,6 +1018,8 @@ def start(account, args):
         revoke_chrome(dest)
     else:
         dest = next((d for d in existing if d not in up and source_matches(d, args)), None)
+    if not dest and args.purpose is not None:
+        dest = first
     n = 1
     while not dest:
         if not os.path.exists(nested_dir(account, args.cdp, n)):
@@ -979,12 +1056,31 @@ def set_up_with_user(dest, state, pages, again=False):
 
 
 def one_running(account, name):
-    up = [d for d in instances(account, False) + instances(account, True)
+    up = [d for d in all_profiles(account)
           if (st := load_state(d)) and alive(st, "chrome")]
     chosen = [d for d in up if not name or os.path.basename(d) == name]
     if len(chosen) != 1:
         sys.exit(f"error: say which; running: {', '.join(map(os.path.basename, up)) or 'none'}")
     return chosen[0]
+
+
+def cmd_adopt(args):
+    """Turn an existing dedicated user-data-dir into a single-purpose profile.
+    It is moved, not copied: a login used by two copies breaks."""
+    src, dest = os.path.abspath(args.directory), purpose_dir(args.purpose)
+    real, own = os.path.realpath(src), os.path.realpath(CHROME_DIR)
+    if os.path.commonpath([real, own]) in (real, own):
+        sys.exit("error: that is the user's own Chrome")
+    if os.path.islink(src) or not os.path.exists(os.path.join(src, "Default", "Preferences")):
+        sys.exit(f"error: {src} is not a Chrome user-data-dir")
+    if os.path.lexists(os.path.join(src, "SingletonLock")):
+        sys.exit(f"error: {src} is in use; close its Chrome the way its own launcher does, then try again")
+    with start_lock():
+        if os.path.lexists(dest):
+            sys.exit(f"error: {dest} exists already")
+        os.rename(src, dest)
+        set_meta(dest, profile=None, purpose=args.purpose, device=args.device)
+    print(f"{src} -> {dest}; now run `start --purpose {args.purpose}`")
 
 
 def cmd_x(args):
@@ -1044,7 +1140,7 @@ def launch(dest, account, args):
             harden_prefs(tmp, dest)
             install_native_host(tmp)
             with open(os.path.join(tmp, SOURCE_FILE), "w") as f:
-                json.dump({"profile": p and p["dir"]}, f)
+                json.dump({"profile": p and p["dir"], **({"purpose": args.purpose} if args.purpose else {})}, f)
             os.rename(tmp, dest)
         except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)  # it may still hold sign-in tokens
@@ -1102,7 +1198,7 @@ def cmd_status(args):
     server = load_state(display_dir()) or {}
     print(f"display :{server.get('display', '-')} {'running' if alive(server, 'xephyr') else 'stopped'}, "
           f"clipboard bridge {'running' if alive(server, 'clipbridge') else 'stopped'}")
-    for d in instances(account, False) + instances(account, True):
+    for d in all_profiles(account):
         st = load_state(d) or {}
         up = bool(st) and alive(st, "chrome")
         print(f"{os.path.basename(d)} {'running pid ' + str(st['chrome']) if up else 'stopped'} "
@@ -1114,7 +1210,7 @@ def cmd_stop(args):
     with start_lock():
         dest = one_running(account, args.instance)
         revoke_chrome(dest)
-        stop_recorded(dest, load_state(dest), BROWSER_KEYS)
+        close_chrome(dest, load_state(dest))
     print(f"stopped {os.path.basename(dest)}; the nested display stays open")
 
 
@@ -1124,6 +1220,10 @@ def cmd_stop_display(args):
     if not state or not alive(state, "xephyr"):
         sys.exit("no nested display is running")
     revoke_chrome()
+    for dest in all_profiles(args.account or claude_account()):
+        st = load_state(dest)
+        if st and alive(st, "chrome") and st["display"] == state["display"]:
+            close_chrome(dest, st)
     stop_recorded(d, state, SERVER_KEYS)
     print(f"closed the nested display :{state['display']}")
 
@@ -1180,6 +1280,7 @@ def main():
     s.add_argument("--profile", help="Chrome profile directory to copy, e.g. 'Profile 2'")
     s.add_argument("--fresh", action="store_true", help="empty profile with the Claude extension; sign it in in the nested window")
     s.add_argument("--refresh", action="store_true", help="delete the copy (and logins made in it) and copy again")
+    s.add_argument("--purpose", metavar="NAME", help="the single-purpose profile NAME instead of a general-purpose one (with --fresh: create it)")
     s.add_argument("--size", default="1500x950")
     s.add_argument("--cdp", action="store_true", help="remote debugging for cdp_eval.py on a free port `start` prints (no password; sites see an automated browser)")
     s.add_argument("--port", type=int, help="like --cdp, on this port")
@@ -1191,6 +1292,11 @@ def main():
     u.add_argument("instance", nargs="?")
     u.add_argument("--forget", action="store_true", help="the extension was reinstalled: learn its new ID")
     u.set_defaults(fn=cmd_setup)
+    w = sub.add_parser("adopt", help="make an existing dedicated user-data-dir a single-purpose profile")
+    w.add_argument("directory")
+    w.add_argument("--purpose", required=True)
+    w.add_argument("--device", help="deviceId of its Claude extension, if known")
+    w.set_defaults(fn=cmd_adopt)
     v = sub.add_parser("x", help="run an X command (xdotool, import) with this Chrome in front on the nested display")
     v.add_argument("instance")
     v.add_argument("command", nargs=argparse.REMAINDER)

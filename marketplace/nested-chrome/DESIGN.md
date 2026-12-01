@@ -15,6 +15,32 @@ typing. A Claude session must never use the wrong browser.
   reused; a running one with the wrong setup is left alone, as other sessions
   may use it, and another profile is used.
 
+## Two kinds of profile
+
+| | General purpose | Single purpose |
+|---|---|---|
+| Command | `start` | `start --purpose NAME` |
+| Directory | `~/.config/chrome-nested-<account>[-cdp][-N]` | `~/.config/chrome-purpose-NAME` |
+| Content | a copy of the account's Chrome profile, sync identity removed | fresh, never a copy: the Claude extension and the logins for NAME |
+| How many | as many as setups need | exactly one, as its logins exist nowhere else |
+| Created | when missing | only with `--fresh`, so that a typo creates nothing |
+| Wrong setup while running | another profile is used | `start` fails and the user decides |
+| `--refresh`, `--profile`, `--cdp` | yes | refused |
+
+Neither `start` ever returns a profile of the other kind. Both kinds run in the
+same nested display, under the same record and hook.
+
+`adopt DIR --purpose NAME [--device ID]` turns an existing dedicated
+user-data-dir into a single-purpose profile by moving it (its Chrome must be
+closed), so its logins and deviceId stay as they are.
+
+## Closing a Chrome
+
+`stop`, `stop-display` and the one restart that identifies a new profile first
+close the windows as their X button does (`WM_DELETE_WINDOW`). SIGTERM alone
+skips the pages' unload handlers, and a site that saves its login there
+(Discord) comes back logged out. A hung Chrome cannot be closed this way.
+
 ## Three parts
 
 ### 1. `start` does all the work and all the checks
@@ -110,6 +136,9 @@ Those checks belong in `start`.
   but not documented by Claude Code.
 - `google-chrome` or `xdotool` run directly from Bash are covered by the skill's
   text only. `nested_chrome.py x <name> CMD` is the safe way.
+
+- Logout, shutdown or a crash end Chrome without closing its windows first, so a
+  login saved on unload is lost then. Run `stop` before shutting down.
 
 ## Playwright
 

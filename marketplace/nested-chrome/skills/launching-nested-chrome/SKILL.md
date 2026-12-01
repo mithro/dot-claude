@@ -31,6 +31,17 @@ mcp__claude-in-chrome__ tools.
 
 `start` takes no URL. Open pages with `navigate`.
 
+## Which kind
+
+- **General purpose** (plain `start`): a copy of the user's profile. The default.
+- **Single purpose** (`start --purpose <name>`): a separate profile that holds
+  only the logins of one site or job, e.g. `discord`. `status` lists them as
+  `chrome-purpose-<name>`. If the task is about what one is named after, use it
+  and never a general one; use it for nothing else. A task that needs both runs
+  `start` again, with or without `--purpose`, and selects the ID it prints.
+- Create a single-purpose profile (`--purpose <name> --fresh`) only when the user
+  asks for one. Never `stop` one unasked: its logins exist nowhere else.
+
 ## Only that browser
 
 `start` grants this session exactly one deviceId. Other connected browsers are
@@ -51,7 +62,8 @@ Subagents use the same granted browser: give them its deviceId.
 | a stopped or crashed profile | starts it and validates the extension |
 | a Chrome that stopped responding | fixes it: resumes, reopens its window, restarts it on the same profile if proven hung |
 | a Chrome with the wrong setup | leaves it alone and uses another profile |
-| no profile | makes one |
+| no general-purpose profile | makes one |
+| no such single-purpose profile, or it runs with the wrong setup | exit 1; ask the user |
 | a login missing | exit 2, `NEEDS USER` |
 
 Other sessions may be using any Chrome that runs. Run `stop` or
