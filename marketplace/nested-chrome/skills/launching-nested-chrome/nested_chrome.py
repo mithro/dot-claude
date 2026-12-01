@@ -1097,8 +1097,9 @@ def set_up_with_user(dest, state, pages, again=False):
         time.sleep(1)
     raise_window(state["display"], state["chrome"])
     print(f"NEEDS USER: {os.path.basename(dest)} on DISPLAY=:{state['display']}, in front on the nested display.\n"
-          "Its Claude extension is not connected; its settings page is open. Take a screenshot, tell the "
-          "user what to do there, and run `start` again when they are done.", file=sys.stderr)
+          "Its Claude extension is not connected; its settings page is open. Take a screenshot and click "
+          "through it yourself as the skill's NEEDS USER section says; ask the user only for what it lists as "
+          "theirs. Then run `start` again.", file=sys.stderr)
     sys.exit(2)
 
 

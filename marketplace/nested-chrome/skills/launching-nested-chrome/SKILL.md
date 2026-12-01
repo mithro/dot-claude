@@ -72,14 +72,23 @@ Other sessions may be using any Chrome that runs. Run `stop` or
 ## `NEEDS USER` (exit 2): set it up with the user
 
 `start` has brought that Chrome to the front of the nested display and opened
-the pages to log in on. Work through it together:
+the pages to log in on. Do every step yourself
+that is not the user's:
 
 1. `nested_chrome.py x <name> import -window root shot.png` (name from the
    message) and read it. Never set DISPLAY by hand.
-2. Tell the user what is on screen and the one thing to do next (tick the
-   Cloudflare box, log in to claude.ai, click *Log in* in the extension,
-   answer a permission prompt). These clicks are the user's, never yours.
-3. When they are done, run `start` again. Exit 2 again: back to step 1.
+2. Take the next step by what is on screen, then back to 1:
+
+| On screen | You |
+|---|---|
+| another tab in front, *Log in*, *Continue*, *Next* | click it: `x <name> xdotool mousemove X Y click 1` |
+| a cookie banner | click the choice that declines |
+| *Authorize*, *Connect*, accept terms | ask the user in chat, naming the account and what it grants; after their yes, click it |
+| the wrong account | stop and ask the user |
+| email, password, 2FA code, CAPTCHA or Cloudflare box | the user does it in the nested window; say exactly where |
+| the extension or Chrome asks to allow something (a site, microphone) | the user answers it in the nested window |
+
+3. Once it looks logged in, run `start` again. Exit 2 again: back to step 1.
 
 If the user closed the pages, run `setup`; if they reinstalled the extension,
 `setup --forget`.
@@ -90,7 +99,7 @@ browser from `list_connected_browsers` instead.
 ## What the tools cannot do
 
 - **The user** ticks CAPTCHAs, types passwords and answers permission prompts
-  in the nested window, whichever tools are at hand.
+  in the nested window, whichever tools are at hand. Everything else is yours.
 - **Outside the page** (Chrome dialogs): `nested_chrome.py x <name>
   import -window root shot.png`, or `... x <name> xdotool mousemove X Y click 1`.
   It puts that Chrome in front on its own display, so input cannot reach the
