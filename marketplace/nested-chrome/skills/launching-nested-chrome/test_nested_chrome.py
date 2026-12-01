@@ -146,6 +146,18 @@ class InstallExtension(Base):
         self.ensure()
         self.assertEqual(self.result(), {"path": "mine", "disable_reasons": []})
 
+    def test_copy_does_not_take_the_extensions_device_id_and_login(self):
+        # Two copies with the same stored data would be the same device.
+        for sub, name in (("Local Extension Settings", nc.CLAUDE_EXT),
+                          ("IndexedDB", f"chrome-extension_{nc.CLAUDE_EXT}_0.indexeddb.leveldb"),
+                          ("Local Extension Settings", "dhdgffkkebhmkfjojejmpbldmpobfkfo")):
+            os.makedirs(os.path.join(self.dest, sub, name))
+        write_json(os.path.join(self.dest, "Preferences"), {"extensions": {"settings": {
+            nc.CLAUDE_EXT: {"location": 1}, "dhdgffkkebhmkfjojejmpbldmpobfkfo": {"location": 1}}}})
+        nc.prune_extensions(self.build)
+        self.assertEqual(os.listdir(os.path.join(self.dest, "Local Extension Settings")), ["dhdgffkkebhmkfjojejmpbldmpobfkfo"])
+        self.assertEqual(os.listdir(os.path.join(self.dest, "IndexedDB")), [])
+
     def test_integrity_hash_of_changed_entry_dropped_others_kept(self):
         self.have(1)
         self.ensure()
@@ -187,7 +199,7 @@ class InstallExtension(Base):
         self.have(1)
         def launched(*a, **k):
             raise InterruptedError
-        for name, fake in (("nested_dir", lambda a: self.build), ("spawn", launched), ("display_dir", lambda: self.root)):
+        for name, fake in (("nested_dir", lambda *a: self.build), ("spawn", launched), ("display_dir", lambda: self.root), ("instances", lambda *a: [self.build if hasattr(self, "build") and not callable(self.build) else os.path.dirname(d)])):
             self.addCleanup(setattr, nc, name, getattr(nc, name))
             setattr(nc, name, fake)
         class Args:
@@ -222,10 +234,10 @@ class Whitelist(Base):
         self.assertEqual(set(prefs["extensions"]["settings"]), want)
         self.assertEqual(set(prefs["protection"]["macs"]["extensions"]["settings"]), want)
         for sub in ("Local Extension Settings", "Managed Extension Settings"):
-            self.assertEqual(set(os.listdir(os.path.join(d, sub))), want)
+            self.assertEqual(set(os.listdir(os.path.join(d, sub))), want - {nc.CLAUDE_EXT})
         self.assertEqual(set(os.listdir(os.path.join(d, "Extensions"))) - {"Temp"}, want)
         self.assertEqual(set(os.listdir(os.path.join(d, "IndexedDB"))),
-                         {f"chrome-extension_{i}_0.indexeddb.leveldb" for i in want}
+                         {f"chrome-extension_{i}_0.indexeddb.leveldb" for i in want - {nc.CLAUDE_EXT}}
                          | {"https_site_0.indexeddb.leveldb"})
 
 
@@ -238,7 +250,7 @@ class CleanStart(Base):
         write_json(os.path.join(d, "Preferences"), {"profile": {"exit_type": "Crashed"}, "pinned_tabs": [{"url": "x"}]})
         def launched(*a, **k):
             raise InterruptedError
-        for name, fake in (("nested_dir", lambda a: os.path.dirname(d)), ("spawn", launched), ("display_dir", lambda: self.root)):
+        for name, fake in (("nested_dir", lambda *a: os.path.dirname(d)), ("spawn", launched), ("display_dir", lambda: self.root), ("instances", lambda *a: [self.build if hasattr(self, "build") and not callable(self.build) else os.path.dirname(d)])):
             self.addCleanup(setattr, nc, name, getattr(nc, name))
             setattr(nc, name, fake)
         class Args:
@@ -250,7 +262,7 @@ class CleanStart(Base):
         self.assertEqual((prefs["profile"]["exit_type"], prefs["pinned_tabs"]), ("Normal", []))
 
     def test_flags(self):
-        cmd = nc.chrome_command("/d", "10x10", None, [])
+        cmd = nc.chrome_command("/d", "10x10", None)
         for f in ("--hide-crash-restore-bubble", "--disable-default-apps"):
             self.assertIn(f, cmd)
 
@@ -260,26 +272,26 @@ class Cdp(Base):
         return [f for f in nc.chrome_command("/d", "10x10", *args) if "remote-debugging" in f or "automation" in f]
 
     def test_off_by_default(self):
-        self.assertEqual(self.flags(None, []), [])
+        self.assertEqual(self.flags(None), [])
 
     def test_opt_in(self):
-        self.assertIn("--remote-debugging-port=0", self.flags(None, [], True))
+        self.assertIn("--remote-debugging-port=0", self.flags(None, True))
 
     def test_fixed_port_opts_in(self):
-        self.assertIn("--remote-debugging-port=1234", self.flags(1234, []))
+        self.assertIn("--remote-debugging-port=1234", self.flags(1234))
 
-    def test_running_without_cdp_is_reported_as_off(self):
+    def test_status_lists_cdp_off(self):
         out = io.StringIO()
-        state = {"display": 9, "port": None, "ws_path": None, "cdp": False}
-        self.addCleanup(setattr, nc, "load_state", nc.load_state)
-        nc.load_state = lambda d: state
-        self.addCleanup(setattr, nc, "display_dir", nc.display_dir)
-        nc.display_dir = lambda: self.root
+        state = {"display": 9, "port": None, "ws_path": None, "cdp": False, "chrome": None}
+        for name, fake in (("load_state", lambda d: state), ("instances", lambda *a: ["/x/chrome-nested-me"]),
+                           ("display_dir", lambda: self.root)):
+            self.addCleanup(setattr, nc, name, getattr(nc, name))
+            setattr(nc, name, fake)
         class Args:
             account = ME
         with contextlib.redirect_stdout(out):
             nc.cmd_status(Args)
-        self.assertRegex(out.getvalue(), r"(?m)^cdp +off$")
+        self.assertRegex(out.getvalue(), r"chrome-nested-me .*stopped.* cdp=off")
 
 
 class FakeBrowsers:
@@ -359,6 +371,11 @@ class Validate(Base):
         self.assertEqual(nc.find_device(b, [], self.dest, first="known", timeout=0.2, poll=0.05, tab_timeout=0.3), "known")
         self.assertNotIn("later", b.tabs)
 
+    def test_devices_of_our_other_chromes_are_left_alone(self):
+        b = self.browsers(dev("mine", 2), dev("other", 3), other=self.other)
+        self.assertEqual(nc.find_device(b, [], self.dest, skip={"other"}, timeout=0.2, poll=0.05, tab_timeout=0.3), "mine")
+        self.assertNotIn("other", b.tabs)
+
     def test_previous_selection_restored(self):
         b = self.browsers(dev("old", 1, use=True), dev("new", 2))
         self.find(b)
@@ -368,101 +385,189 @@ class Validate(Base):
         self.assertEqual(self.find(self.browsers(dev("right", 2), dev("wrong", 3), wrong=self.other)), "right")
 
 
-class Reuse(Base):
+class Slots(Base):
+    """Which Chrome `start` returns. Nothing that runs may ever be closed."""
+
     def setUp(self):
         super().setUp()
-        self.dest = os.path.join(self.root, "nested")
-        os.makedirs(os.path.join(self.dest, "Default"))
-        self.opened, self.checked, self.spawned, self.procs = [], [], [], {}
-        def launched(*a, **k):
-            self.spawned.append(a)
-            raise InterruptedError
-        for name, fake in (("nested_dir", lambda a: self.dest), ("display_dir", lambda: self.root),
-                           ("spawn", launched), ("open_urls", lambda *a: self.opened.append(a[-1])),
-                           ("check_device", lambda d, s, **k: self.checked.append(s)),
-                           ("server_display", lambda: 77)):
+        os.makedirs(os.path.join(self.root, "run"))
+        self.launched, self.ok, self.asked, self.procs = [], {}, [], []
+        def launch(dest, account, args):
+            self.launched.append(os.path.basename(dest))
+            os.makedirs(dest, exist_ok=True)
+            return self.process(dest, args.cdp)
+        def validate(dest, state, timeout, others=()):
+            name = os.path.basename(dest)
+            self.asked.append(name)
+            if not self.ok.get(name):
+                raise nc.NotConnected("no")
+            return self.ok[name]
+        self.addCleanup(setattr, nc, "CONFIG_DIR", nc.CONFIG_DIR)
+        nc.CONFIG_DIR = self.root
+        for name, fake in (("display_dir", lambda: os.path.join(self.root, "run")), ("launch", launch),
+                           ("validate", validate), ("server_display", lambda: 77)):
             self.addCleanup(setattr, nc, name, getattr(nc, name))
             setattr(nc, name, fake)
+        self.addCleanup(self.none_closed)
+        self.base = "chrome-nested-me-example-invalid"
 
-    def running(self, cdp=False, drop=None, extra=(), display=77):
-        cmd = [c for c in nc.chrome_command(self.dest, "10x10", None, [], cdp) if c != drop] + list(extra)
+    def none_closed(self):
+        dead = [p for p in self.procs if p.poll() is not None]
+        for p in self.procs:
+            if p.poll() is None:
+                os.killpg(p.pid, 9)
+            p.wait()
+        self.assertEqual(dead, [], "start closed a running Chrome")
+
+    def process(self, dest, cdp, drop=None, extra=(), display=77, device=None):
+        cmd = [c for c in nc.chrome_command(dest, "10x10", None, cdp) if c != drop] + list(extra)
         p = subprocess.Popen(["sh", "-c", "while :; do sleep 60; done", *cmd], start_new_session=True)
-        self.addCleanup(p.wait)
-        self.addCleanup(lambda: os.killpg(p.pid, 9) if p.poll() is None else None)
+        self.procs.append(p)
         state = {"account": ME, "display": display, "port": None, "ws_path": None, "cdp": cdp,
-                 "boot_id": nc.boot_id(), "starts": {}, "device": "known"}
-        nc.record(self.dest, state, "chrome", p.pid)
-        # Reap on exit, as init would: a zombie must not look alive.
-        threading.Thread(target=p.wait, daemon=True).start()
-        return p
+                 "boot_id": nc.boot_id(), "starts": {}, "device": device}
+        nc.record(dest, state, "chrome", p.pid)
+        return state
 
-    def start(self, **kw):
+    def running(self, suffix="", cdp=False, ok=None, **kw):
+        dest = os.path.join(self.root, self.base + suffix)
+        os.makedirs(dest)
+        self.ok[self.base + suffix] = ok
+        self.process(dest, cdp, device=kw.pop("device", ok), **kw)
+
+    def stopped(self, suffix="", source=None):
+        dest = os.path.join(self.root, self.base + suffix)
+        os.makedirs(dest)
+        if source:
+            write_json(os.path.join(dest, nc.SOURCE_FILE), source)
+
+    def start(self, fails=False, **kw):
         class Args:
             account, profile, fresh, refresh, size = ME, None, False, False, "10x10"
-            cdp, port, urls, timeout = False, None, ["https://a.example/"], 1
+            cdp, port, timeout = False, None, 1
         for k, v in kw.items():
             setattr(Args, k, v)
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            if fails:
+                with self.assertRaises(SystemExit) as e:
+                    nc.cmd_start(Args)
+                return e.exception.code, out.getvalue()
             nc.cmd_start(Args)
+        return out.getvalue().strip().splitlines()[-1]
 
-    def replaced(self, p, **kw):
-        with self.assertRaises(InterruptedError):
-            self.start(**kw)
-        self.assertIsNotNone(p.poll())
+    def new(self, suffix):
+        self.ok[self.base + suffix] = "NEW"
 
-    def test_right_chrome_is_reused_validated_and_given_the_urls(self):
-        p = self.running()
+    def test_running_is_returned(self):
+        self.running(ok="A")
+        self.assertEqual(self.start(), "deviceId=A")
+        self.assertEqual(self.launched, [])
+
+    def test_none_exists_creates_first(self):
+        self.new("")
+        self.assertEqual(self.start(), "deviceId=NEW")
+        self.assertEqual(self.launched, [self.base])
+
+    def test_stopped_profile_started_before_a_new_one_is_made(self):
+        self.stopped()
+        self.new("")
         self.start()
-        self.assertIsNone(p.poll())
-        self.assertEqual((self.spawned, self.opened, len(self.checked)), ([], [["https://a.example/"]], 1))
+        self.assertEqual(self.launched, [self.base])
 
-    def test_reuse_without_urls_opens_nothing(self):
-        self.running()
-        self.start(urls=[])
-        self.assertEqual(self.opened, [])
+    def test_wrong_setup_left_running_and_a_new_profile_made(self):
+        for i, kw in enumerate(({"drop": "--disable-sync"}, {"extra": ["--enable-automation"]}, {"display": 78})):
+            self.running("-%d" % (i + 1) if i else "", ok="A", **kw)
+        self.new("-4")
+        self.assertEqual(self.start(), "deviceId=NEW")
+        self.assertEqual((self.launched, self.asked), ([self.base + "-4"], [self.base + "-4"]))
 
-    def test_reuse_keeps_its_session_files(self):
-        self.running()
-        os.makedirs(os.path.join(self.dest, "Default", "Sessions"))
-        self.start()
-        self.assertTrue(os.path.isdir(os.path.join(self.dest, "Default", "Sessions")))
+    def test_wrong_one_skipped_right_one_returned(self):
+        self.running(ok="A", drop="--disable-sync")
+        self.running("-2", ok="B")
+        self.assertEqual(self.start(), "deviceId=B")
 
-    def test_missing_flag_is_replaced(self):
-        self.replaced(self.running(drop="--disable-sync"))
-
-    def test_cdp_on_when_not_wanted_is_replaced(self):
-        self.replaced(self.running(cdp=True))
-
-    def test_cdp_off_when_wanted_is_replaced(self):
-        self.replaced(self.running(), cdp=True)
-
-    def test_cdp_wanted_and_on_is_reused(self):
-        p = self.running(cdp=True)
+    def test_cdp_gets_its_own_profile(self):
+        self.running(ok="A")
+        self.new("-cdp")
         self.start(cdp=True)
-        self.assertIsNone(p.poll())
+        self.assertEqual(self.launched, [self.base + "-cdp"])
 
-    def test_automation_flag_is_replaced(self):
-        self.replaced(self.running(extra=["--enable-automation"]))
+    def test_cdp_instance_not_used_without_cdp(self):
+        self.running("-cdp", cdp=True, ok="C")
+        self.new("")
+        self.assertEqual(self.start(), "deviceId=NEW")
 
-    def test_on_another_display_is_replaced(self):
-        self.replaced(self.running(display=78))
+    def test_cdp_instance_reused_with_cdp(self):
+        self.running("-cdp", cdp=True, ok="C")
+        self.assertEqual(self.start(cdp=True), "deviceId=C")
 
-    def test_new_copy_never_made_under_a_running_chrome(self):
-        for kw in ({"refresh": True}, {"fresh": True}, {"profile": "Profile 2"}):
-            p = self.running()
-            with self.assertRaises(SystemExit):
-                self.start(**kw)
-            self.assertIsNone(p.poll())
+    def test_stopped_responding_left_running_and_another_started(self):
+        self.running(device="A")
+        self.new("-2")
+        self.assertEqual(self.start(), "deviceId=NEW")
+        self.assertEqual(self.launched, [self.base + "-2"])
+
+    def test_never_logged_in_asks_the_user_instead_of_piling_up_profiles(self):
+        self.running()
+        code, out = self.start(fails=True)
+        self.assertEqual((code, self.launched), (2, []))
+        self.assertIn("log", out)
+
+    def test_new_one_not_logged_in_exits_2_and_stays_running(self):
+        code, out = self.start(fails=True)
+        self.assertEqual((code, self.launched), (2, [self.base]))
+        self.assertNotIn("deviceId=", out)
+
+    def test_failed_validation_is_remembered(self):
+        self.running(device="A")
+        self.start(fails=True)   # A stopped responding, the new one needs a login
+        self.start(fails=True)
+        self.assertEqual(self.launched, [self.base + "-2"])
+
+    def test_asked_source_must_match(self):
+        self.running(ok="A")
+        self.stopped("-2", source={"profile": "Profile 2"})
+        self.new("-2")
+        self.start(profile="Profile 2")
+        self.assertEqual((self.launched, self.asked), ([self.base + "-2"], [self.base + "-2"]))
+
+    def test_refresh_of_a_running_profile_refused(self):
+        self.running(ok="A")
+        self.start(fails=True, refresh=True)
+        self.assertEqual(self.launched, [])
+
+    def test_mcp_server_failure_starts_nothing(self):
+        self.running(ok="A")
+        def broken(*a, **k):
+            raise nc.McpError("down")
+        nc.validate = broken
+        code, _ = self.start(fails=True)
+        self.assertIn("down", code)
+        self.assertEqual(self.launched, [])
 
     def test_second_start_waits_for_the_first(self):
+        self.running(ok="A")
         with nc.start_lock():
             t = threading.Thread(target=self.start)
-            self.running()
             t.start()
             t.join(0.5)
             self.assertTrue(t.is_alive())
         t.join(5)
-        self.assertEqual(len(self.checked), 1)
+        self.assertEqual(self.asked, [self.base])
+
+    def test_stop_needs_a_name_when_several_run(self):
+        self.running(ok="A")
+        self.running("-2", ok="B")
+        class Args:
+            account, instance = ME, None
+        with self.assertRaises(SystemExit):
+            nc.cmd_stop(Args)
+
+    def test_other_accounts_instances_ignored(self):
+        os.makedirs(os.path.join(self.root, self.base + "-other"))
+        self.new("")
+        self.start()
+        self.assertEqual(self.launched, [self.base])
 
 
 class Server(Base):
@@ -606,21 +711,21 @@ class Scrub(Base):
         # A failed scrub must never leave a profile holding tokens on disk.
         open(os.path.join(self.src, "Web Data"), "w").write("not a database" * 200)
         dest = os.path.join(self.root, "nested")
-        for name, fake in (("nested_dir", lambda a: dest), ("spawn", lambda *a, **k: self.fail("launched")),
+        for name, fake in (("nested_dir", lambda *a: dest), ("spawn", lambda *a, **k: self.fail("launched")),
                            ("display_dir", lambda: self.root)):
             self.addCleanup(setattr, nc, name, getattr(nc, name))
             setattr(nc, name, fake)
         class Args:
-            account, profile, fresh, refresh = ME, None, False, False
+            account, profile, fresh, refresh, cdp, port = ME, None, False, False, False, None
         with self.assertRaises(SystemExit), contextlib.redirect_stdout(io.StringIO()):
             nc.cmd_start(Args)
         self.assertFalse(os.path.exists(dest) or os.path.exists(dest + ".partial"))
 
     def test_launch_flags_disable_sync_and_signin(self):
-        cmd = nc.chrome_command("/d", "10x10", None, ["u"])
+        cmd = nc.chrome_command("/d", "10x10", None)
         for flag in ("--disable-sync", "--allow-browser-signin=false"):
             self.assertIn(flag, cmd)
-        self.assertEqual(cmd[-1], "u")
+        self.assertTrue(all(c.startswith("-") for c in cmd[1:]), "opens no page")
 
 
 if __name__ == "__main__":

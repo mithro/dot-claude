@@ -10,10 +10,10 @@ bridge lets the user copy on the desktop and paste in the nested browser
 (and back).
 
     nested_chrome.py profiles               list profiles, mark the match
-    nested_chrome.py start [URL ...]        use the running Chrome, or copy the profile and launch
+    nested_chrome.py start                  print the deviceId of a working nested Chrome,
+                                            starting one if there is none
     nested_chrome.py status                 show what is running
-    nested_chrome.py check                  prove the extension works, print its deviceId
-    nested_chrome.py stop                   stop Chrome, leave the nested display open
+    nested_chrome.py stop [INSTANCE]        stop that Chrome, leave the nested display open
     nested_chrome.py stop-display           close the nested display
     nested_chrome.py clipbridge HOST NESTED internal: the clipboard bridge
 
@@ -53,6 +53,8 @@ EXT_REGISTRATION = {"active_permissions", "creation_flags", "cws-info", "first_i
                     "granted_permissions", "last_update_time", "location", "manifest", "path",
                     "was_installed_by_default", "was_installed_by_oem", "withholding_permissions",
                     "disable_reasons"}
+SOURCE_FILE = "nested-chrome-source.json"
+CONFIG_DIR = os.path.expanduser("~/.config")
 STATE_FILE = "nested-chrome.json"
 # Text that must be in the command line of each process the state file names.
 PROCESS_MARK = {"xephyr": "Xephyr", "clipbridge": "clipbridge", "chrome": "chrome"}
@@ -137,8 +139,21 @@ def slug(account):
     return re.sub(r"[^a-z0-9]+", "-", account.lower()).strip("-")
 
 
-def nested_dir(account):
-    return os.path.expanduser(f"~/.config/chrome-nested-{slug(account)}")
+def nested_dir(account, cdp=False, n=1):
+    """User-data-dir of the account's nth nested Chrome with this setup."""
+    return os.path.join(CONFIG_DIR, f"chrome-nested-{slug(account)}" + ("-cdp" if cdp else "")
+                        + (f"-{n}" if n > 1 else ""))
+
+
+def instances(account, cdp):
+    """The existing user-data-dirs of the account with this setup, in order."""
+    found = []
+    base = os.path.basename(nested_dir(account, cdp))
+    for name in os.listdir(CONFIG_DIR):
+        m = re.fullmatch(re.escape(base) + r"(?:-(\d+))?", name)
+        if m and os.path.isdir(os.path.join(CONFIG_DIR, name)):
+            found.append((int(m.group(1) or 1), os.path.join(CONFIG_DIR, name)))
+    return [d for _, d in sorted(found)]
 
 
 def cache_dir(dest):
@@ -269,7 +284,9 @@ def prune_extensions(build):
         path = os.path.join(d, sub)
         for name in os.listdir(path) if os.path.isdir(path) else ():
             m = re.fullmatch(r"(?:chrome-extension_)?([a-z]{32})(?:_.*)?", name)
-            if m and m.group(1) not in keep:
+            # The Claude extension's data holds its login and its device ID,
+            # which must differ between two nested Chromes.
+            if m and (m.group(1) not in keep or (m.group(1) == CLAUDE_EXT and sub != "Extensions")):
                 shutil.rmtree(os.path.join(path, name))
     with open(os.path.join(d, "Preferences"), "w") as f:
         json.dump(prefs, f)
@@ -484,8 +501,11 @@ class Browsers:
 
     def __init__(self):
         self.n, self.buf = 0, b""
-        self.proc = subprocess.Popen(["claude", "--claude-in-chrome-mcp"], bufsize=0,
-                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        try:
+            self.proc = subprocess.Popen(["claude", "--claude-in-chrome-mcp"], bufsize=0,
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        except OSError as e:
+            raise McpError(f"cannot run claude: {e}")
         try:
             self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                                     "clientInfo": {"name": "nested-chrome", "version": "1"}})
@@ -583,7 +603,7 @@ def probe_device(browsers, device, dest, tab_timeout):
         browsers.call("tabs_close_mcp", tabId=tab)
 
 
-def find_device(browsers, before, dest, first=None, timeout=90, poll=2, tab_timeout=20):
+def find_device(browsers, before, dest, first=None, skip=(), timeout=90, poll=2, tab_timeout=20):
     """deviceId of the Claude extension in the Chrome of `dest`, proven to work.
 
     Only connections made since `before` ([deviceId, connectedAt] pairs from
@@ -595,7 +615,8 @@ def find_device(browsers, before, dest, first=None, timeout=90, poll=2, tab_time
         devices = list_devices(browsers)
         if not tried:
             in_use = next((d["deviceId"] for d in devices if d.get("inUse")), None)
-        new = [d for d in devices if [d["deviceId"], d["connectedAt"]] not in before]
+        new = [d for d in devices if [d["deviceId"], d["connectedAt"]] not in before
+               and (d["deviceId"] == first or d["deviceId"] not in skip)]
         for d in sorted(new, key=lambda d: (d["deviceId"] != first, -d["connectedAt"])):
             key = (d["deviceId"], d["connectedAt"])
             if key in tried:
@@ -616,36 +637,17 @@ def find_device(browsers, before, dest, first=None, timeout=90, poll=2, tab_time
     raise NotConnected("; ".join(tried.values()) or "the extension did not connect to Claude Code")
 
 
-def check_device(dest, state, **kw):
-    """Validate, record and print the deviceId; exit 2 if it does not work."""
+def validate(dest, state, timeout, others=()):
+    """deviceId of this running Chrome; NotConnected if it does not work."""
+    browsers = Browsers()
     try:
-        browsers = Browsers()
-        try:
-            device = find_device(browsers, state.get("devices_before", []), dest,
-                                 first=state.get("device"), **kw)
-        finally:
-            browsers.close()
-    except (NotConnected, McpError, OSError) as e:
-        state["device"] = None
-        save_state(dest, state)
-        print(f"error: Claude extension NOT validated: {e}\nChrome is still running. Open the Claude "
-              "extension in the nested window, log in if it asks (the user does this), then run `check`.",
-              file=sys.stderr)
-        sys.exit(2)
-    state["device"] = device
-    save_state(dest, state)
-    print(f"deviceId={device}")
+        return find_device(browsers, state.get("devices_before", []), dest, timeout=timeout,
+                           first=state.get("last_device") or state.get("device"), skip=others)
+    finally:
+        browsers.close()
 
 
-def cmd_check(args):
-    dest = nested_dir(args.account or claude_account())
-    state = load_state(dest)
-    if not state or not alive(state, "chrome"):
-        sys.exit(f"not running ({dest})")
-    check_device(dest, state, timeout=args.timeout)
-
-
-def chrome_command(dest, size, port, urls, cdp=False):
+def chrome_command(dest, size, port, cdp=False):
     w, h = size.split("x")
     return ["google-chrome", f"--user-data-dir={dest}", "--profile-directory=Default",
             "--ozone-platform=x11", "--disable-sync", "--allow-browser-signin=false",
@@ -654,7 +656,7 @@ def chrome_command(dest, size, port, urls, cdp=False):
             # Off unless asked for: the port has no password, and port 0 makes
             # Chrome tell every site that it is automated (navigator.webdriver).
             *([f"--remote-debugging-port={port or 0}", "--remote-debugging-address=127.0.0.1"]
-              if cdp or port else []), *urls]
+              if cdp or port else [])]
 
 
 def display_dir():
@@ -738,7 +740,7 @@ def wrong_setup(state, dest, args):
     if state["display"] != server_display():
         return "it is not on the nested display"
     have = set(proc_cmdline(state["chrome"]).replace("\0", " ").split())
-    want = {c for c in chrome_command(dest, args.size, args.port, [], args.cdp)[1:]
+    want = {c for c in chrome_command(dest, args.size, args.port, args.cdp)[1:]
             if not c.startswith("--window-")}
     if missing := want - have:
         return "it runs without " + ", ".join(sorted(missing))
@@ -747,44 +749,97 @@ def wrong_setup(state, dest, args):
     return None
 
 
-def open_urls(dest, display, urls):
-    """Open tabs in the running Chrome of `dest`."""
-    env = {k: v for k, v in os.environ.items() if k != "WAYLAND_DISPLAY"}
-    env["DISPLAY"] = f":{display}"
-    with open(os.path.join(dest, "chrome.log"), "ab") as log:
-        subprocess.run(["google-chrome", f"--user-data-dir={dest}", "--profile-directory=Default",
-                        "--ozone-platform=x11", *urls], env=env, stdin=subprocess.DEVNULL,
-                       stdout=log, stderr=log, timeout=30, check=True)
+def source_matches(dest, args):
+    """Whether this profile is the copy asked for with --profile or --fresh."""
+    if not (args.profile or args.fresh):
+        return True
+    try:
+        with open(os.path.join(dest, SOURCE_FILE)) as f:
+            return json.load(f)["profile"] == (None if args.fresh else args.profile)
+    except FileNotFoundError:
+        return False
 
 
 def cmd_start(args):
-    """Use the account's running nested Chrome, or start one."""
+    """Print the deviceId of a working nested Chrome, starting one if needed."""
+    args.cdp = bool(args.cdp or args.port)
     with start_lock():
-        start(args)
+        try:
+            start(args.account or claude_account(), args)
+        except McpError as e:
+            sys.exit(f"error: cannot check the browsers connected to Claude Code: {e}")
 
 
-def start(args):
-    account = args.account or claude_account()
-    dest = nested_dir(account)
-    state = load_state(dest)
-    if state and alive(state, "chrome"):
-        if args.refresh or args.fresh or args.profile:
-            sys.exit(f"error: the nested Chrome of {account} is running; `stop` it before making a new copy")
-        why = wrong_setup(state, dest, args)
-        if not why:
-            if args.urls:
-                open_urls(dest, state["display"], args.urls)
-            print(f"reusing: account={account} DISPLAY=:{state['display']} CDP={state['port'] or 'off'} dir={dest}", flush=True)
-            check_device(dest, state, timeout=args.timeout)
+def report(dest, state, device):
+    state["device"] = state["last_device"] = device
+    save_state(dest, state)
+    print(f"{os.path.basename(dest)}: DISPLAY=:{state['display']} CDP={state['port'] or 'off'}")
+    print(f"deviceId={device}")
+
+
+def start(account, args):
+    """Other sessions may be using any Chrome that runs, so none is ever
+    closed: one that is unsuitable or stopped responding is left alone."""
+    existing = instances(account, args.cdp)
+    first = nested_dir(account, args.cdp)
+    states = {d: load_state(d) for d in existing}
+    up = [d for d in existing if states[d] and alive(states[d], "chrome")]
+    if args.refresh and first in up:
+        sys.exit(f"error: {os.path.basename(first)} is running; --refresh would delete its profile")
+    known = {d: (load_state(d) or {}).get("last_device") or (load_state(d) or {}).get("device")
+             for d in instances(account, False) + instances(account, True)}
+    others = lambda dest: {v for d, v in known.items() if d != dest and v}
+    login = []
+    for d in [] if args.refresh else up:
+        why = wrong_setup(states[d], d, args) if source_matches(d, args) else "it is a copy of another profile"
+        if why:
+            print(f"leaving {os.path.basename(d)} alone: {why}")
+            continue
+        try:
+            report(d, states[d], validate(d, states[d], min(args.timeout, 20), others(d)))
             return
-        print(f"replacing the running Chrome: {why}")
-        stop_recorded(dest, state, BROWSER_KEYS)
-        if alive(state, "chrome"):
-            sys.exit("error: it did not stop; nothing was started")
-    elif state:
-        print("cleaning up the previous run (Chrome had exited)")
-        stop_recorded(dest, state, BROWSER_KEYS)
+        except NotConnected as e:
+            if states[d].get("device"):
+                print(f"leaving {os.path.basename(d)} alone: it stopped responding ({e})")
+                states[d]["last_device"], states[d]["device"] = states[d]["device"], None
+                save_state(d, states[d])
+                login.append((d, False))
+            else:
+                login.append((d, True))
+    if any(waiting for _, waiting in login):
+        need_login([d for d, _ in login])
+    if args.refresh:
+        dest = first
+    else:
+        dest = next((d for d in existing if d not in up and source_matches(d, args)), None)
+    n = 1
+    while not dest:
+        if not os.path.exists(nested_dir(account, args.cdp, n)):
+            dest = nested_dir(account, args.cdp, n)
+        n += 1
+    state = launch(dest, account, args)
+    try:
+        report(dest, state, validate(dest, state, args.timeout, others(dest)))
+    except NotConnected as e:
+        print(e, file=sys.stderr)
+        need_login([dest])
 
+
+def need_login(dests):
+    for d in dests:
+        st = load_state(d) or {}
+        print(f"error: {os.path.basename(d)} (DISPLAY=:{st.get('display')}) is running, but its Claude "
+              "extension is not connected.", file=sys.stderr)
+    print("Ask the user to open the Claude extension in that window and log in, then run `start` again.",
+          file=sys.stderr)
+    sys.exit(2)
+
+
+def launch(dest, account, args):
+    """Start Chrome on this profile, making the profile if it does not exist."""
+    old = load_state(dest)
+    if old:
+        stop_recorded(dest, old, BROWSER_KEYS)  # it had exited; clear what it left
     if args.refresh:
         for d in (dest, cache_dir(dest)):
             if d and os.path.isdir(d):
@@ -810,6 +865,8 @@ def start(args):
                 prune_extensions(tmp)
             harden_prefs(tmp, dest)
             install_native_host(tmp)
+            with open(os.path.join(tmp, SOURCE_FILE), "w") as f:
+                json.dump({"profile": p and p["dir"]}, f)
             os.rename(tmp, dest)
         except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)  # it may still hold sign-in tokens
@@ -819,7 +876,7 @@ def start(args):
     ensure_claude_ext(dest)
 
     display = ensure_display(args.size)["display"]
-    state = {"account": account, "display": display, "port": None, "ws_path": None, "cdp": bool(args.cdp or args.port),
+    state = {"account": account, "display": display, "port": None, "ws_path": None, "cdp": args.cdp,
              "boot_id": boot_id(), "starts": {}}
 
     # Without WAYLAND_DISPLAY (and with --ozone-platform=x11) Chrome cannot
@@ -832,16 +889,12 @@ def start(args):
     active_port_file = os.path.join(dest, "DevToolsActivePort")
     if os.path.exists(active_port_file):
         os.remove(active_port_file)  # left by the previous run
+    browsers = Browsers()
     try:
-        browsers = Browsers()
-        try:
-            state["devices_before"] = [[d["deviceId"], d["connectedAt"]] for d in list_devices(browsers)]
-        finally:
-            browsers.close()
-    except (McpError, OSError) as e:
-        stop_recorded(dest, state, BROWSER_KEYS)
-        sys.exit(f"error: cannot ask Claude Code for the connected browsers: {e}")
-    record(dest, state, "chrome", spawn(chrome_command(dest, display_size(display, args.size), args.port, args.urls, args.cdp),
+        state["devices_before"] = [[d["deviceId"], d["connectedAt"]] for d in list_devices(browsers)]
+    finally:
+        browsers.close()
+    record(dest, state, "chrome", spawn(chrome_command(dest, display_size(display, args.size), args.port, args.cdp),
                                         env=env, log=os.path.join(dest, "chrome.log")))
     active = None
     for _ in range(60):
@@ -863,42 +916,33 @@ def start(args):
     if active:
         state["port"], state["ws_path"] = active
         save_state(dest, state)
-    cdp = f"http://127.0.0.1:{state['port']}" if active else "off"
-    print(f"running: account={account} DISPLAY=:{display} CDP={cdp} dir={dest}", flush=True)
-    check_device(dest, state, timeout=args.timeout)
+    return state
 
 
 def cmd_status(args):
     account = args.account or claude_account()
-    dest = nested_dir(account)
-    state = load_state(dest)
-    if not state:
-        sys.exit(f"not started ({dest})")
     server = load_state(display_dir()) or {}
-    for k, st in (("xephyr", server), ("clipbridge", server), ("chrome", state)):
-        pid = st.get(k)
-        print(f"{k:<10} pid {pid if pid else '-':<8} {'running' if alive(st, k) else 'stopped'}")
-    port = state.get("port")
-    print(f"deviceId   {state.get('device') or '- (not validated; run `check`)'}")
-    if state.get("cdp") is False:
-        print(f"display    :{state['display']}\ncdp        off")
-        return
-    if "ws_path" in state:
-        v = alive(state, "chrome") and port and cdp_up(port, state["ws_path"])
-    else:  # state from a version that could not tell whose port it was
-        v = None
-    print(f"display    :{state['display']}\ncdp        {port or '-'} {v['Browser'] if v else 'down'}")
+    print(f"display :{server.get('display', '-')} {'running' if alive(server, 'xephyr') else 'stopped'}, "
+          f"clipboard bridge {'running' if alive(server, 'clipbridge') else 'stopped'}")
+    for d in instances(account, False) + instances(account, True):
+        st = load_state(d) or {}
+        up = bool(st) and alive(st, "chrome")
+        print(f"{os.path.basename(d)} {'running pid ' + str(st['chrome']) if up else 'stopped'} "
+              f"deviceId={(up and st.get('device')) or '-'} cdp={st.get('port') or 'off'}")
 
 
 def cmd_stop(args):
     account = args.account or claude_account()
-    dest = nested_dir(account)
     with start_lock():
-        state = load_state(dest)
-        if not state:
-            sys.exit(f"not started ({dest})")
-        stop_recorded(dest, state, BROWSER_KEYS)
-    print("stopped Chrome; the nested display stays open (close it with `stop-display`)")
+        up = [d for d in instances(account, False) + instances(account, True)
+              if (st := load_state(d)) and alive(st, "chrome")]
+        names = [os.path.basename(d) for d in up]
+        if args.instance:
+            up = [d for d in up if os.path.basename(d) == args.instance]
+        if len(up) != 1:
+            sys.exit(f"error: say which to stop; running: {', '.join(names) or 'none'}")
+        stop_recorded(up[0], load_state(up[0]), BROWSER_KEYS)
+    print(f"stopped {os.path.basename(up[0])}; the nested display stays open")
 
 
 def cmd_stop_display(args):
@@ -966,14 +1010,12 @@ def main():
     s.add_argument("--cdp", action="store_true", help="remote debugging for cdp_eval.py on a free port `start` prints (no password; sites see an automated browser)")
     s.add_argument("--port", type=int, help="like --cdp, on this port")
     s.add_argument("--timeout", type=float, default=90, help="seconds to wait for the extension to connect")
-    s.add_argument("urls", nargs="*")
     s.set_defaults(fn=cmd_start)
-    k = sub.add_parser("check")
-    k.add_argument("--timeout", type=float, default=90, help="seconds to wait for the extension to connect")
-    k.set_defaults(fn=cmd_check)
     sub.add_parser("status").set_defaults(fn=cmd_status)
     sub.add_parser("stop-display", help="close the nested X server; browsers in it exit").set_defaults(fn=cmd_stop_display)
-    sub.add_parser("stop").set_defaults(fn=cmd_stop)
+    t = sub.add_parser("stop", help="close one nested Chrome; other sessions may be using it")
+    t.add_argument("instance", nargs="?")
+    t.set_defaults(fn=cmd_stop)
     c = sub.add_parser("clipbridge")
     c.add_argument("host")
     c.add_argument("nested")
