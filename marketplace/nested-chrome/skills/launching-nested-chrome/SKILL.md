@@ -8,7 +8,7 @@ description: Use when an agent needs its own Chrome to drive a website (CDP or t
 ## Overview
 
 Run a second Chrome on its own Xephyr X display, using a **copy** of the
-Chrome profile named after the Claude Code account. The user sees one
+Chrome profile of the Claude Code account. The user sees one
 window they can click and paste into; nothing else touches their desktop,
 their real profile or Chrome sync.
 
@@ -30,19 +30,20 @@ DISPLAY=:<n> import -window root -resize 60% shot.png   # look at it
 ## Choosing the profile
 
 - The Claude account is `claude auth status` → `email`.
-- The profile to copy is the one whose **name** is that email and which is
-  **not signed in to Chrome** (`chrome-signin=-`). That one profile holds the
-  Claude extension signed in as that account, so the copy pairs with this
-  Claude Code session.
-- The script refuses a profile signed in to Chrome. A copy would clone its
-  sync identity (sync device, GCM registrations) and fight the real one.
-- No such profile? Ask the user to create one: Chrome profile menu → Add →
-  *Continue without an account*, name it the Claude account's email,
-  install Claude in Chrome and sign it in. Or use `start --fresh`: the
-  user installs the extension from the Web Store inside the nested window
-  and signs in there. Never fall back to a profile of another account.
-- The copy carries that profile's website logins (e.g. Google). That is
-  the point, but say so to the user.
+- `profiles` shows the Google account each Chrome profile is signed in to.
+  `start` copies the profile signed in as the Claude account. Only if there
+  is none does it use the profile **named** after the account (one signed in
+  as somebody else never matches by name; `--profile DIR` overrides).
+- Before Chrome first opens the copy, the script removes its Chrome sign-in
+  and sync identity (tokens, account prefs, sync and push data). Nested
+  Chrome runs with sync and Chrome sign-in off. Website logins stay.
+- The match is on the Google account. Which Claude account the extension is
+  signed in to is not checked; confirm after launch.
+- No match? Use `start --fresh`: the user installs the extension from the
+  Web Store inside the nested window and signs in there. Never fall back to
+  a profile of another account.
+- The copy carries everything else in that profile: website logins, saved
+  passwords, history, extensions. Say so to the user before copying.
 
 ## Rules
 
@@ -53,6 +54,7 @@ DISPLAY=:<n> import -window root -resize 60% shot.png   # look at it
 | Leave `--ozone-platform=x11` and unset `WAYLAND_DISPLAY` | Otherwise Chrome opens on the Wayland desktop, not in Xephyr |
 | Let the user type passwords; the clipboard bridge carries their paste both ways | Never ask for credentials in chat |
 | Re-copy only with `start --refresh` | It deletes logins made inside the nested browser. To drop a copy by hand, delete both `~/.config/chrome-nested-<slug>` and `~/.cache/chrome-nested-<slug>` (Chrome's disk cache lives outside the user-data-dir) |
+| Never start the copy by hand or allow Chrome sign-in in it | With sign-in allowed, a scrubbed copy that finds Google web logins calls Google's `/Logout` with the cookies it shares with the real profile (seen in testing against a fake server) |
 | Stop with `stop` (process groups it started) | Never `pkill chrome` - that kills the user's browser |
 | Take the CDP port from `start` or `status`, every time | Chrome picks a free port per start. A guessed or remembered port may belong to another browser, and `cdp_eval.py` would run there with its cookies |
 

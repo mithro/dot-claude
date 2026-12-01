@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Run a private Chrome inside a nested Xephyr display for an agent to drive.
 
-The browser uses a copy of the Chrome profile whose name is the Claude
-account Claude Code is logged into, never the user's real profile. It runs
+The browser uses a copy of the Chrome profile signed in as (or else named
+after) the Claude account Claude Code is logged into, never the user's real
+profile. The copy loses its Chrome sign-in and sync identity before Chrome
+first opens it, and sync is off. Website logins stay. It runs
 on its own X display, so no window appears on the desktop, and a clipboard
 bridge lets the user copy on the desktop and paste in the nested browser
 (and back).
@@ -23,6 +25,7 @@ import os
 import re
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -36,13 +39,29 @@ STATE_FILE = "nested-chrome.json"
 PROCESS_MARK = {"xephyr": "Xephyr", "clipbridge": "clipbridge", "chrome": "chrome"}
 
 # Profile parts never copied: caches (large, rebuilt), the open tabs of the
-# real browser, sync and push-messaging identities (a clone would share the
-# real profile's sync device and GCM registrations) and installed web apps
-# (Chrome would write .desktop launchers for them into the user's desktop).
+# real browser, Chrome sign-in, sync and push-messaging identities (a clone
+# would share the real profile's sync device and GCM registrations) and
+# installed web apps (Chrome would write .desktop launchers for them into
+# the user's desktop).
 COPY_EXCLUDE = {
     "Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache",
-    "Sessions", "Sync Data", "GCM Store", "Web Applications",
+    "Sessions", "Sessions_Encrypted", "Web Applications",
+    "Sync Data", "Sync App Settings", "Sync Extension Settings", "GCM Store",
+    "Accounts", "Google Profile Picture.png", "Collaboration", "DataSharing",
+    "EncryptedBookmarks2", "EncryptedBookmarks2.bak",
+    "Account Web Data", "Account Web Data-journal",
+    "Login Data For Account", "Login Data For Account-journal",
+    "trusted_vault.pb", "passkey_enclave_state",
     "LOCK", "SingletonLock", "SingletonSocket", "SingletonCookie",
+}
+# Temp files of interrupted writes: old copies of Preferences and others.
+COPY_EXCLUDE_PREFIX = ("Singleton", ".com.google.Chrome.")
+# What identifies the Google account in the files that are copied.
+IDENTITY_PREFS = {"account_info", "account_tracker_service_last_update", "account_values",
+                  "gaia_cookie", "gcm", "google", "invalidation", "invalidations", "signin", "sync"}
+IDENTITY_TABLES = {
+    "Web Data": {"token_service", "autofill_sync_metadata", "autofill_model_type_state"},
+    "Login Data": {"sync_entities_metadata", "sync_model_metadata"},
 }
 
 
@@ -50,6 +69,24 @@ def claude_account():
     out = subprocess.run(["claude", "auth", "status"], capture_output=True,
                          text=True, check=True).stdout
     return json.loads(out)["email"]
+
+
+def primary_account(path):
+    """Email of the Google account a profile is signed in to Chrome with.
+
+    account_info also lists accounts only signed in on the web; the primary
+    one is the one google.services.account_id names.
+    """
+    try:
+        with open(os.path.join(path, "Preferences")) as f:
+            prefs = json.load(f)
+    except FileNotFoundError:
+        return ""
+    primary = prefs.get("google", {}).get("services", {}).get("account_id")
+    for a in prefs.get("account_info", []):
+        if primary and primary in (a.get("account_id"), a.get("gaia")):
+            return a.get("email", "")
+    return ""
 
 
 def chrome_profiles():
@@ -61,7 +98,7 @@ def chrome_profiles():
             "name": info.get("name", ""),
             # Non-empty only when the profile is signed in to Chrome itself
             # (the identity Chrome sync uses), not just to websites.
-            "chrome_account": info.get("user_name", ""),
+            "chrome_account": info.get("user_name", "") or primary_account(path),
             "claude_ext": os.path.isdir(os.path.join(path, "Extensions", CLAUDE_EXT)),
         }
 
@@ -95,24 +132,21 @@ def singleton_dir(dest):
     return d if ok and os.path.dirname(d) == os.path.realpath(os.environ.get("TMPDIR") or "/tmp") else None
 
 
+def matching_profiles(account, profiles):
+    """Profiles signed in as the account; only if there are none, profiles
+    named after it (unless signed in as somebody else)."""
+    signed_in = [p for p in profiles if p["chrome_account"].lower() == account.lower()]
+    return signed_in or [p for p in profiles
+                         if p["name"].lower() == account.lower() and not p["chrome_account"]]
+
+
 def pick_profile(account, wanted=None):
     profiles = list(chrome_profiles())
-    if wanted:
-        matches = [p for p in profiles if p["dir"] == wanted]
-    else:
-        matches = [p for p in profiles if account.lower() in (p["name"].lower(), p["chrome_account"].lower())]
-        # The user's own synced profile often has the same account; prefer
-        # the copyable one (named after the account, not signed in to Chrome).
-        copyable = [p for p in matches if not p["chrome_account"]]
-        matches = copyable or matches
+    matches = [p for p in profiles if p["dir"] == wanted] if wanted else matching_profiles(account, profiles)
     if len(matches) != 1:
         sys.exit(f"error: {len(matches)} Chrome profiles match {wanted or account!r}; "
                  "run `profiles` and pass --profile DIR, or --fresh for an empty profile")
     p = matches[0]
-    if p["chrome_account"]:
-        sys.exit(f"error: profile {p['dir']!r} is signed in to Chrome as {p['chrome_account']} "
-                 "(Chrome sync). A copy would clone its sync identity. Use a profile that is "
-                 "not signed in to Chrome, or --fresh.")
     if not p["claude_ext"]:
         print(f"warning: profile {p['dir']!r} does not have the Claude in Chrome extension", file=sys.stderr)
     return p
@@ -121,9 +155,53 @@ def pick_profile(account, wanted=None):
 def copy_profile(src, dest):
     def ignore(d, names):
         top = os.path.abspath(d) == os.path.abspath(src)
-        return [n for n in names if (top and n in COPY_EXCLUDE) or n.startswith("Singleton")]
+        return [n for n in names if (top and n in COPY_EXCLUDE) or n.startswith(COPY_EXCLUDE_PREFIX)]
     shutil.copytree(src, os.path.join(dest, "Default"), ignore=ignore, symlinks=True,
                     ignore_dangling_symlinks=True, dirs_exist_ok=False)
+
+
+def scrub_identity(build):
+    """Remove the Chrome sign-in and sync identity from a copied profile.
+
+    Must finish before Chrome first opens the copy: a Chrome that finds
+    sign-in tokens while sign-in is disallowed may revoke them at Google,
+    which would sign out the user's real profile too. So any failure exits.
+    """
+    d = os.path.join(build, "Default")
+    try:
+        for name, drop in (("Preferences", IDENTITY_PREFS), ("Secure Preferences", IDENTITY_PREFS),
+                           ("Bookmarks", {"sync_metadata"}), ("Bookmarks.bak", {"sync_metadata"})):
+            path = os.path.join(d, name)
+            if not os.path.exists(path):
+                continue
+            with open(path) as f:
+                data = json.load(f)
+            data = {k: v for k, v in data.items() if k not in drop}
+            # Integrity hashes of the prefs just removed.
+            macs = data.get("protection", {}).get("macs", {})
+            for k in [k for k in macs if k in drop]:
+                del macs[k]
+            with open(path, "w") as f:
+                json.dump(data, f)
+        for name, tables in IDENTITY_TABLES.items():
+            path = os.path.join(d, name)
+            if not os.path.exists(path):
+                continue
+            db = sqlite3.connect(path, isolation_level=None)
+            try:
+                db.execute("pragma secure_delete=on")
+                have = {r[0] for r in db.execute("select name from sqlite_master where type='table'")}
+                for t in sorted(tables & have):
+                    db.execute(f'delete from "{t}"')
+                db.execute("vacuum")  # tokens must not survive in free pages
+            finally:
+                db.close()
+            for tail in ("-journal", "-wal"):
+                if os.path.exists(path + tail):
+                    os.remove(path + tail)
+    except (OSError, ValueError, sqlite3.Error) as e:
+        sys.exit(f"error: could not remove the Chrome sign-in identity from the copy: {e!r}. "
+                 "Nothing was launched. If Chrome is running, close it and try again.")
 
 
 def harden_prefs(build, dest):
@@ -276,14 +354,25 @@ def cdp_up(port, ws_path):
 def cmd_profiles(args):
     account = args.account or claude_account()
     print(f"Claude Code account: {account}\n")
-    for p in chrome_profiles():
-        match = account.lower() in (p["name"].lower(), p["chrome_account"].lower())
-        mark = ("x" if p["chrome_account"] else "*") if match else " "
-        print(f"{mark} {p['dir']:<12} name={p['name']!r:<24} "
-              f"chrome-signin={p['chrome_account'] or '-':<26} claude-ext={'yes' if p['claude_ext'] else 'no'}")
-    print("\n* = the Claude account's profile; `start` copies it."
-          "\nx = the Claude account, but signed in to Chrome (sync): never copied."
-          "\nNo *? Create a profile without Chrome sign-in named after the account, or use --fresh.")
+    profiles = list(chrome_profiles())
+    matches = [p["dir"] for p in matching_profiles(account, profiles)]
+    for p in profiles:
+        print(f"{'*' if p['dir'] in matches else ' '} {p['dir']:<12} name={p['name']!r:<24} "
+              f"account={p['chrome_account'] or '-':<28} claude-ext={'yes' if p['claude_ext'] else 'no'}")
+    print("\naccount = the Google account the profile is signed in to Chrome with."
+          "\n* = signed in as the Claude account or, if no profile is, named after it;"
+          "\n    `start` copies it without its Chrome sign-in and sync identity."
+          "\nNo *? Pass --profile DIR, or use --fresh.")
+
+
+def chrome_command(dest, size, port, urls):
+    w, h = size.split("x")
+    return ["google-chrome", f"--user-data-dir={dest}", "--profile-directory=Default",
+            "--ozone-platform=x11", "--disable-sync", "--allow-browser-signin=false",
+            "--no-first-run", "--no-default-browser-check",
+            "--window-position=0,0", f"--window-size={w},{h}",
+            f"--remote-debugging-port={port or 0}",
+            "--remote-debugging-address=127.0.0.1", *urls]
 
 
 def cmd_start(args):
@@ -309,19 +398,25 @@ def cmd_start(args):
         p = None if args.fresh else pick_profile(account, args.profile)
         tmp = dest + ".partial"
         shutil.rmtree(tmp, ignore_errors=True)
-        os.makedirs(os.path.join(tmp, "Default") if args.fresh else tmp)
-        if p:
-            if os.path.lexists(os.path.join(CHROME_DIR, "SingletonLock")):
-                print("warning: Chrome is running, so the copy may catch a database mid-write. "
-                      "If logins are missing in the nested browser, close Chrome and "
-                      "run `start --refresh`.", file=sys.stderr)
-            print(f"copying profile {p['dir']!r} ({p['name']}) -> {dest}")
-            copy_profile(os.path.join(CHROME_DIR, p["dir"]), tmp)
-        harden_prefs(tmp, dest)
-        install_native_host(tmp)
-        os.rename(tmp, dest)
+        try:
+            os.makedirs(tmp, mode=0o700)
+            if args.fresh:
+                os.mkdir(os.path.join(tmp, "Default"))
+            else:
+                if os.path.lexists(os.path.join(CHROME_DIR, "SingletonLock")):
+                    print("warning: Chrome is running, so the copy may catch a database mid-write. "
+                          "If logins are missing in the nested browser, close Chrome and "
+                          "run `start --refresh`.", file=sys.stderr)
+                print(f"copying profile {p['dir']!r} ({p['name']}) -> {dest}")
+                copy_profile(os.path.join(CHROME_DIR, p["dir"]), tmp)
+                scrub_identity(tmp)
+            harden_prefs(tmp, dest)
+            install_native_host(tmp)
+            os.rename(tmp, dest)
+        except BaseException:
+            shutil.rmtree(tmp, ignore_errors=True)  # it may still hold sign-in tokens
+            raise
 
-    w, h = args.size.split("x")
     display = free_display()
     host = os.environ.get("DISPLAY", ":0")
     state = {"account": account, "display": display, "port": None, "ws_path": None,
@@ -356,13 +451,8 @@ def cmd_start(args):
     active_port_file = os.path.join(dest, "DevToolsActivePort")
     if os.path.exists(active_port_file):
         os.remove(active_port_file)  # left by the previous run
-    record("chrome", spawn(["google-chrome", f"--user-data-dir={dest}", "--profile-directory=Default",
-                            "--ozone-platform=x11", "--disable-sync",
-                            "--no-first-run", "--no-default-browser-check",
-                            "--window-position=0,0", f"--window-size={w},{h}",
-                            f"--remote-debugging-port={args.port or 0}",
-                            "--remote-debugging-address=127.0.0.1",
-                            *args.urls], env=env, log=os.path.join(dest, "chrome.log")))
+    record("chrome", spawn(chrome_command(dest, args.size, args.port, args.urls),
+                           env=env, log=os.path.join(dest, "chrome.log")))
     for _ in range(60):
         active = devtools_active_port(dest)
         if active and cdp_up(*active):
