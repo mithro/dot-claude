@@ -202,9 +202,12 @@ class Harden(Base):
     def test_no_restore_bubble_from_the_running_source_profile(self):
         os.makedirs(os.path.join(self.root, "Default"))
         path = os.path.join(self.root, "Default", "Preferences")
-        write_json(path, {"profile": {"exit_type": "Crashed"}})
+        write_json(path, {"profile": {"exit_type": "Crashed"}, "pinned_tabs": [{"url": "https://mail.example/"}],
+                          "session": {"startup_urls": ["https://chat.example/"]}})
         nc.harden_prefs(self.root, self.root)
         self.assertEqual(json.load(open(path))["profile"]["exit_type"], "Normal")
+        prefs = json.load(open(path))
+        self.assertEqual((prefs["pinned_tabs"], prefs["session"]["startup_urls"]), ([], []))
 
 
 class Scrub(Base):

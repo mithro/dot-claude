@@ -233,6 +233,8 @@ def harden_prefs(build, dest):
     put("profile.default_content_setting_values.notifications", 2)  # host desktop popups
     put("download.prompt_for_download", False)   # file dialogs can open via the host portal
     put("download.default_directory", os.path.join(dest, "Downloads"))
+    put("pinned_tabs", [])                       # else it opens the user's mail and chats
+    put("session.startup_urls", [])
     put("session.restore_on_startup", 5)         # start on the new tab page
     put("profile.exit_type", "Normal")           # a running Chrome's profile says "Crashed"
     put("browser.has_seen_welcome_page", True)
