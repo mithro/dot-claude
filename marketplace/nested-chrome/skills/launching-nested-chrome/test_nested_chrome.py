@@ -32,6 +32,15 @@ class Base(unittest.TestCase):
         t = tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(__file__)))
         self.addCleanup(t.cleanup)
         self.root = t.name
+        # Not the grants of real sessions: start revokes and replaces them.
+        real = {k: os.environ.pop(k, None) for k in ("CLAUDE_CODE_SESSION_ID", "XDG_RUNTIME_DIR")}
+        os.environ["XDG_RUNTIME_DIR"] = self.root
+        def restore():
+            for k, v in real.items():
+                os.environ.pop(k, None)
+                if v is not None:
+                    os.environ[k] = v
+        self.addCleanup(restore)
         self.addCleanup(setattr, nc, "CHROME_DIR", nc.CHROME_DIR)
         nc.CHROME_DIR = os.path.join(self.root, "chrome")
         os.makedirs(nc.CHROME_DIR)
@@ -333,29 +342,18 @@ class Validate(Base):
     def browsers(self, *devices, **profiles):
         return FakeBrowsers(list(devices), {d["deviceId"]: profiles.get(d["deviceId"], self.dest) for d in devices})
 
-    def find(self, b, before=(("old", 1),)):
-        return nc.find_device(b, [list(x) for x in before], self.dest, timeout=0.2, poll=0.05, tab_timeout=0.3)
+    def find(self, b, device="new"):
+        return nc.find_device(b, device, self.dest, timeout=0.2, poll=0.05, tab_timeout=0.3)
 
     def test_returns_the_new_device(self):
         self.assertEqual(self.find(self.browsers(dev("old", 1), dev("new", 2))), "new")
 
-    def test_known_browser_that_reconnects_is_never_touched(self):
-        # e.g. the user's own Chrome, reconnecting while we wait for ours
-        b = self.browsers(dev("old", 9), old=self.other)
-        with self.assertRaises(nc.NotConnected):
-            self.find(b)
-        self.assertEqual(set(b.log), {"list_connected_browsers"})
-
     def test_profile_with_a_known_id_touches_only_that_id(self):
         b = self.browsers(dev("mine", 2), dev("users", 3), users=self.other)
-        self.assertEqual(nc.find_device(b, [], self.dest, only="mine", timeout=0.2, poll=0.05, tab_timeout=0.3), "mine")
+        self.assertEqual(self.find(b, "mine"), "mine")
         self.assertNotIn("users", b.tabs)
 
-    def test_known_id_found_even_if_connected_before(self):
-        b = self.browsers(dev("old", 1))
-        self.assertEqual(nc.find_device(b, [["old", 1]], self.dest, only="old", timeout=0.2, poll=0.05, tab_timeout=0.3), "old")
-
-    def test_devices_connected_before_are_never_touched(self):
+    def test_other_devices_are_never_touched(self):
         b = self.browsers(dev("old", 1))
         with self.assertRaisesRegex(nc.NotConnected, "did not connect"):
             self.find(b)
@@ -379,18 +377,104 @@ class Validate(Base):
         self.find(b)
         self.assertEqual(b.tabs["new"], [5])
 
-    def test_devices_of_our_other_chromes_are_left_alone(self):
-        b = self.browsers(dev("mine", 2), dev("other", 3), other=self.other)
-        self.assertEqual(nc.find_device(b, [], self.dest, skip={"other"}, timeout=0.2, poll=0.05, tab_timeout=0.3), "mine")
-        self.assertNotIn("other", b.tabs)
-
     def test_previous_selection_restored(self):
         b = self.browsers(dev("old", 1, use=True), dev("new", 2))
         self.find(b)
         self.assertEqual(b.selected, "old")
 
-    def test_wrong_candidate_then_right_one(self):
-        self.assertEqual(self.find(self.browsers(dev("right", 2), dev("wrong", 3), wrong=self.other)), "right")
+class Identify(Base):
+    """Finding a new profile's ID without opening anything in other browsers."""
+
+    def identify(self, *lists, before=(), skip=()):
+        seq, log = list(lists), []
+        def devices(b):
+            return [dev(d, t) for d, t in (seq.pop(0) if len(seq) > 1 else seq[0])]
+        for name, fake in (("list_devices", devices), ("Browsers", lambda: contextlib.nullcontext()),
+                           ("stop_recorded", lambda *a: log.append("stop")), ("IDENTIFY_WAIT", 0.3), ("IDENTIFY_POLL", 0.02),
+                           ("launch", lambda *a: log.append("launch") or {"new": 1})):
+            self.addCleanup(setattr, nc, name, getattr(nc, name))
+            setattr(nc, name, fake)
+        class B:
+            def close(self): pass
+        nc.Browsers = B
+        try:
+            return nc.identify("/d", {"devices_before": list(before)}, ME, None, set(skip), 0.1), log
+        except nc.NotConnected as e:
+            return str(e), log
+
+    def test_id_that_goes_and_returns_with_the_chrome(self):
+        r, log = self.identify([("me", 1), ("user", 2)], [("user", 2)], [("user", 2), ("me", 3)])
+        self.assertEqual((r, log), (({"new": 1}, "me"), ["stop", "launch"]))
+
+    def test_nothing_new_leaves_the_chrome_alone(self):
+        r, log = self.identify([("user", 2)], before=[["user", 2]])
+        self.assertEqual(log, [])
+
+    def test_stranger_that_connected_meanwhile_is_not_taken_for_ours(self):
+        r, log = self.identify([("stranger", 1)])
+        self.assertIsInstance(r, str)
+
+    def test_two_that_go_is_ambiguous(self):
+        r, log = self.identify([("me", 1), ("user", 2)], [], [("me", 3), ("user", 4)])
+        self.assertIsInstance(r, str)
+
+    def test_chrome_is_started_again_even_if_unidentified(self):
+        self.assertEqual(self.identify([("stranger", 1)])[1], ["stop", "launch"])
+
+    def test_one_that_goes_but_does_not_return(self):
+        r, log = self.identify([("me", 1)], [])
+        self.assertIsInstance(r, str)
+
+    def test_known_ids_are_never_candidates(self):
+        self.assertEqual(self.identify([("other", 1)], skip=["other"])[1], [])
+
+
+class Check(Base):
+    def setUp(self):
+        super().setUp()
+        for name in ("identify", "validate"):
+            self.addCleanup(setattr, nc, name, getattr(nc, name))
+        nc.identify = lambda *a: ({"pid": 2}, "ID")
+        class A: refresh = False
+        self.args = A
+
+    def check(self):
+        return nc.check(self.root, {"pid": 1}, ME, self.args, 1, ())
+
+    def test_identified_once_then_remembered(self):
+        nc.validate = lambda *a: "ID"
+        self.assertEqual(self.check(), ({"pid": 2}, "ID"))
+        self.assertEqual(self.check(), ({"pid": 1}, "ID"))
+
+    def test_id_that_turns_out_not_to_be_ours_is_not_kept(self):
+        def refuse(*a):
+            raise nc.NotConnected("not in this Chrome")
+        nc.validate = refuse
+        with self.assertRaises(nc.NotConnected):
+            self.check()
+        self.assertIsNone(nc.meta(self.root)["device"])
+
+
+class Isolation(Base):
+    def test_tests_cannot_touch_the_grants_of_real_sessions(self):
+        self.assertNotIn("CLAUDE_CODE_SESSION_ID", os.environ)
+        self.assertTrue(nc.grant_file("x").startswith(self.root))
+
+
+class InNested(Base):
+    def test_x_runs_on_the_nested_display_with_that_chrome_raised(self):
+        log = []
+        for name, fake in (("one_running", lambda a, n: "/d/" + n), ("load_state", lambda d: {"display": 77, "chrome": 1}),
+                           ("raise_window", lambda *a: log.append(a)), ("claude_account", lambda: ME)):
+            self.addCleanup(setattr, nc, name, getattr(nc, name))
+            setattr(nc, name, fake)
+        out = os.path.join(self.root, "out")
+        class A:
+            account, instance, command = None, "one", ["sh", "-c", f"echo $DISPLAY:$WAYLAND_DISPLAY: > {out}"]
+        with self.assertRaises(SystemExit) as e:
+            nc.cmd_x(A)
+        with open(out) as f:
+            self.assertEqual((e.exception.code, f.read().strip(), log), (0, ":77::", [(77, 1)]))
 
 
 class Slots(Base):
@@ -413,10 +497,12 @@ class Slots(Base):
             if not self.ok.get(name):
                 raise nc.NotConnected("no")
             return self.ok[name]
+        def check(dest, state, account, args, timeout, others):
+            return state, validate(dest, state, timeout, others)
         self.addCleanup(setattr, nc, "CONFIG_DIR", nc.CONFIG_DIR)
         nc.CONFIG_DIR = self.root
         for name, fake in (("display_dir", lambda: os.path.join(self.root, "run")), ("launch", launch),
-                           ("validate", validate), ("server_display", lambda: 77),
+                           ("check", check), ("server_display", lambda: 77),
                            ("chrome_ask", self.ask), ("window_up", lambda *a: self.window), ("raise_window", lambda *a: self.raised.append(a)),
                            ("HUNG_AFTER", 0.2)):
             self.addCleanup(setattr, nc, name, getattr(nc, name))
@@ -587,7 +673,7 @@ class Slots(Base):
         self.running(device="A")
         self.start(fails=True)
         class Args:
-            account, instance = ME, None
+            account, instance, forget = ME, None, False
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             nc.cmd_setup(Args)
         self.assertEqual(self.opened.count(self.OPTIONS), 2)
@@ -602,6 +688,21 @@ class Slots(Base):
         self.running(ok="A")
         self.start()
         self.assertEqual((self.opened, self.raised), ([], []))
+
+    def test_start_grants_the_browser_to_the_calling_session(self):
+        self.running(ok="A")
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "sid-1"
+        self.addCleanup(os.environ.pop, "CLAUDE_CODE_SESSION_ID", None)
+        self.start()
+        self.assertEqual(nc.load_grant("sid-1"), {"dest": os.path.join(self.root, self.base), "device": "A", "selected": False})
+
+    def test_failed_start_revokes_the_grant(self):
+        self.running(device="A")
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "sid-1"
+        self.addCleanup(os.environ.pop, "CLAUDE_CODE_SESSION_ID", None)
+        nc.grant_session("sid-1", "/x", "OLD")
+        self.start(fails=True)
+        self.assertIsNone(nc.load_grant("sid-1"))
 
     def test_device_id_kept_with_the_profile(self):
         self.running(ok="A")
@@ -635,7 +736,7 @@ class Slots(Base):
         self.running(ok="A")
         def broken(*a, **k):
             raise nc.McpError("down")
-        nc.validate = broken
+        nc.check = broken
         code, _ = self.start(fails=True)
         self.assertIn("down", code)
         self.assertEqual(self.launched, [])
@@ -654,7 +755,7 @@ class Slots(Base):
         self.running(ok="A")
         self.running("-2", ok="B")
         class Args:
-            account, instance = ME, None
+            account, instance, forget = ME, None, False
         with self.assertRaises(SystemExit):
             nc.cmd_stop(Args)
 

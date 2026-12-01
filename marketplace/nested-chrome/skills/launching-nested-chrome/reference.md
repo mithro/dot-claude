@@ -30,8 +30,14 @@ to use a nested Chrome.
 - Profiles are `~/.config/chrome-nested-<account>[-cdp][-N]`; another one is
   made when the existing ones are running with the wrong setup. Only a Chrome
   proven hung (no answer on its own socket for 30 s) is ever restarted.
-- `start` opens its check tab only in the deviceId recorded for the profile
-  or, for a new profile, in IDs never seen connected before.
+- Wrong-browser protection. `start` writes the session's grant; the plugin's
+  `hooks/guard_browser.py` checks before every browser call that the granted
+  Chrome runs, is connected and is Claude Code's saved default, since a session
+  whose browser disconnects is otherwise moved to the saved default or to the
+  only browser left. After a tab is listed or made it must be in that Chrome's
+  session files. The hook fails closed and costs about 1 s per call.
+- A new profile's ID is the one that goes and returns when its Chrome is
+  restarted once. No tab is ever opened in a browser of unknown identity.
 - The copy carries everything else in that profile: website logins, saved
   passwords and history. Say so to the user before copying.
 

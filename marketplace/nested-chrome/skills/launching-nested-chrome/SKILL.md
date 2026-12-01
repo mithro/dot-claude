@@ -16,8 +16,8 @@ uv run python -I <this skill dir>/nested_chrome.py start
 ```
 
 It ends with `deviceId=<id>`, proven to work (3 to 45 s). Pass that to
-`mcp__claude-in-chrome__select_browser`. Then forget this skill and work with
-the normal mcp__claude-in-chrome__ tools.
+`mcp__claude-in-chrome__select_browser`. Then work with the normal
+mcp__claude-in-chrome__ tools.
 
 ## When to run `start`
 
@@ -29,6 +29,18 @@ the normal mcp__claude-in-chrome__ tools.
 | Work finished | `tabs_close_mcp` for your own tabs; Chrome and the display stay running |
 
 `start` takes no URL. Open pages with `navigate`.
+
+## Only that browser
+
+`start` grants this session exactly one deviceId. Other connected browsers are
+the user's own or another session's, also when they are the only one left,
+carry a fitting name, or are logged in to the site you need. A hook refuses
+them; a refusal says what to do next, so do that. Do not work around it with
+another tool, browser or script. If `start` cannot give you a browser, stop and
+tell the user why. If the user asks for another browser, say the hook
+refuses it and let them decide.
+
+Subagents use the same granted browser: give them its deviceId.
 
 ## What `start` does
 
@@ -49,13 +61,15 @@ Other sessions may be using any Chrome that runs. Run `stop` or
 `start` has brought that Chrome to the front of the nested display and opened
 the pages to log in on. Work through it together:
 
-1. `DISPLAY=:<n> import -window root shot.png` and read it.
+1. `nested_chrome.py x <name> import -window root shot.png` (name from the
+   message) and read it. Never set DISPLAY by hand.
 2. Tell the user what is on screen and the one thing to do next (tick the
    Cloudflare box, log in to claude.ai, click *Log in* in the extension,
    answer a permission prompt). These clicks are the user's, never yours.
 3. When they are done, run `start` again. Exit 2 again: back to step 1.
 
-If the user closed the pages or reinstalled the extension, run `setup`.
+If the user closed the pages, run `setup`; if they reinstalled the extension,
+`setup --forget`.
 A screenshot that shows the extension logged in as another account, an error
 or a blank page: report it and debug that Chrome. Never switch to another
 browser from `list_connected_browsers` instead.
@@ -64,9 +78,10 @@ browser from `list_connected_browsers` instead.
 
 - **The user** ticks CAPTCHAs, types passwords and answers permission prompts
   in the nested window, whichever tools are at hand.
-- **Outside the page** (Chrome dialogs): with the DISPLAY=:<n> that `start`
-  prints, `import -window root shot.png` and `xdotool mousemove X Y click 1`.
-  Without that DISPLAY the input goes to the user's own desktop.
+- **Outside the page** (Chrome dialogs): `nested_chrome.py x <name>
+  import -window root shot.png`, or `... x <name> xdotool mousemove X Y click 1`.
+  It puts that Chrome in front on its own display, so input cannot reach the
+  user's desktop or another nested Chrome.
 - **CDP**: `start --cdp`, after asking the user, gives a separate Chrome for
   `cdp_eval.py --port <printed port>`. Its port has no password, and sites see
   `navigator.webdriver = true`.

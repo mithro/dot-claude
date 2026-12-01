@@ -55,6 +55,7 @@ EXT_REGISTRATION = {"active_permissions", "creation_flags", "cws-info", "first_i
                     "granted_permissions", "last_update_time", "location", "manifest", "path",
                     "was_installed_by_default", "was_installed_by_oem", "withholding_permissions",
                     "disable_reasons"}
+IDENTIFY_WAIT, IDENTIFY_POLL = 60, 1  # seconds for an extension to go or return
 HUNG_AFTER = 30  # seconds without an answer on its own socket
 SOURCE_FILE = "nested-chrome-source.json"
 CONFIG_DIR = os.path.expanduser("~/.config")
@@ -622,13 +623,10 @@ def probe_device(browsers, device, dest, tab_timeout):
         browsers.call("tabs_close_mcp", tabId=tab)
 
 
-def find_device(browsers, before, dest, only=None, skip=(), timeout=90, poll=2, tab_timeout=20):
+def find_device(browsers, device, dest, timeout=90, poll=2, tab_timeout=20):
     """deviceId of the Claude extension in the Chrome of `dest`, proven to work.
 
-    Never opens a tab in another browser if it can help it: a profile whose ID
-    is known tries `only` that; a new one tries IDs that were not connected
-    `before` its launch ([deviceId, connectedAt] pairs) and are not another
-    nested Chrome's (`skip`).
+    Opens a tab only in the device whose ID is known to be this profile's.
     """
     in_use = None
     tried, end = {}, time.time() + timeout
@@ -636,11 +634,7 @@ def find_device(browsers, before, dest, only=None, skip=(), timeout=90, poll=2, 
         devices = list_devices(browsers)
         if not tried:
             in_use = next((d["deviceId"] for d in devices if d.get("inUse")), None)
-        if only:
-            new = [d for d in devices if d["deviceId"] == only]
-        else:
-            seen = {i for i, _ in before} | set(skip)
-            new = [d for d in devices if d["deviceId"] not in seen]
+        new = [d for d in devices if d["deviceId"] == device]
         for d in sorted(new, key=lambda d: -d["connectedAt"]):
             key = (d["deviceId"], d["connectedAt"])
             if key in tried:
@@ -661,12 +655,92 @@ def find_device(browsers, before, dest, only=None, skip=(), timeout=90, poll=2, 
     raise NotConnected("; ".join(tried.values()) or "the extension did not connect to Claude Code")
 
 
-def validate(dest, state, timeout, others=()):
+def grant_file(sid):
+    if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9-]+", sid):
+        return None
+    d = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~/.cache"), "nested-chrome-sessions")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    return os.path.join(d, sid + ".json")
+
+
+def load_grant(sid):
+    """The one browser this Claude session may use; hooks/guard_browser.py
+    refuses every other one."""
+    path = grant_file(sid)
+    try:
+        with open(path or os.devnull) as f:
+            return json.load(f) if path else None
+    except FileNotFoundError:
+        return None
+
+
+def save_grant(sid, grant):
+    path = grant_file(sid)
+    if path and grant is None:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(path)
+    elif path:
+        with open(f"{path}.{os.getpid()}", "w") as f:
+            json.dump(grant, f)
+        os.replace(f.name, path)
+
+
+def grant_session(sid, dest, device):
+    save_grant(sid, {"dest": dest, "device": device, "selected": False})
+
+
+def identify(dest, state, account, args, skip, timeout):
+    """(state, deviceId) of a Chrome whose ID is not known yet, so one no
+    session can be using. Its ID is the one that goes when it is stopped and
+    returns when it is started: nothing is opened in any other browser."""
+    browsers = Browsers()
+    ids = lambda: {d["deviceId"] for d in list_devices(browsers)}
+    def wait(seconds, found):
+        end = time.time() + seconds
+        while not (r := found(ids())) and time.time() < end:
+            time.sleep(IDENTIFY_POLL)
+        return r
+    try:
+        known = {i for i, _ in state.get("devices_before", [])} | set(skip)
+        new = wait(timeout, lambda now: now - known)
+        if not new:
+            raise NotConnected("the extension did not connect to Claude Code")
+        print(f"{os.path.basename(dest)}: new extension connected; restarting this Chrome once to learn which ID is its own")
+        try:
+            stop_recorded(dest, state, BROWSER_KEYS)
+            gone = wait(IDENTIFY_WAIT, lambda now: new - now)
+        finally:
+            state = launch(dest, account, args)
+        if len(gone) != 1:
+            raise NotConnected(f"cannot tell its ID: {len(gone)} disconnected with it")
+        back = wait(IDENTIFY_WAIT, lambda now: gone & now)
+        if not back:
+            raise NotConnected("its extension did not reconnect")
+        return state, back.pop()
+    finally:
+        browsers.close()
+
+
+def check(dest, state, account, args, timeout, others):
+    """(state, deviceId) of this running Chrome, proven to work."""
+    device = meta(dest).get("device")
+    if not device:
+        args.refresh = False  # never copy again when restarting
+        state, device = identify(dest, state, account, args, others, timeout)
+        set_meta(dest, device=device)
+        try:
+            return state, validate(dest, max(timeout, 20))
+        except NotConnected:
+            set_meta(dest, device=None)
+            raise
+    return state, validate(dest, timeout)
+
+
+def validate(dest, timeout):
     """deviceId of this running Chrome; NotConnected if it does not work."""
     browsers = Browsers()
     try:
-        return find_device(browsers, state.get("devices_before", []), dest, timeout=timeout,
-                           only=meta(dest).get("device"), skip=others)
+        return find_device(browsers, meta(dest)["device"], dest, timeout=timeout)
     finally:
         browsers.close()
 
@@ -784,6 +858,7 @@ def source_matches(dest, args):
 def cmd_start(args):
     """Print the deviceId of a working nested Chrome, starting one if needed."""
     args.cdp = bool(args.cdp or args.port)
+    save_grant(os.environ.get("CLAUDE_CODE_SESSION_ID"), None)
     with start_lock():
         try:
             start(args.account or claude_account(), args)
@@ -795,6 +870,7 @@ def report(dest, state, device):
     state["device"], state["setup_pages"] = device, False
     save_state(dest, state)
     set_meta(dest, device=device)
+    grant_session(os.environ.get("CLAUDE_CODE_SESSION_ID"), dest, device)
     print(f"{os.path.basename(dest)}: DISPLAY=:{state['display']} CDP={state['port'] or 'off'}")
     print(f"deviceId={device}")
 
@@ -878,18 +954,19 @@ def start(account, args):
             continue
         state = states[d]
         try:
-            report(d, state, validate(d, state, min(args.timeout, 20), others(d)))
+            report(d, *check(d, state, account, args, min(args.timeout, 20), others(d)))
             return
         except NotConnected as e:
             print(f"{os.path.basename(d)}: not responding: {e}")
+            state = load_state(d) or state
         was = state["chrome"]
         state = repair(d, state, account, args)
         try:
             # A restarted Chrome takes longer to connect.
-            report(d, state, validate(d, state, args.timeout if state["chrome"] != was else min(args.timeout, 30), others(d)))
+            report(d, *check(d, state, account, args, args.timeout if state["chrome"] != was else min(args.timeout, 30), others(d)))
             return
         except NotConnected:
-            waiting = waiting or (d, state)
+            waiting = waiting or (d, load_state(d) or state)
     if waiting:
         set_up_with_user(*waiting, pages=[OPTIONS_PAGE])
     if args.refresh:
@@ -905,9 +982,10 @@ def start(account, args):
     state = launch(dest, account, args)
     try:
         # A new profile cannot connect before the user logged its extension in.
-        report(dest, state, validate(dest, state, min(args.timeout, 5) if new else args.timeout, others(dest)))
+        report(dest, *check(dest, state, account, args, min(args.timeout, 5) if new else args.timeout, others(dest)))
     except NotConnected as e:
         print(f"{os.path.basename(dest)}: {e}")
+        state = load_state(dest) or state
         set_up_with_user(dest, state, pages=["https://claude.ai/login", OPTIONS_PAGE] if new else [OPTIONS_PAGE])
 
 
@@ -939,12 +1017,28 @@ def one_running(account, name):
     return chosen[0]
 
 
+def cmd_x(args):
+    """Run a command on the nested display with this Chrome in front, so that
+    input cannot reach the user's desktop or another nested Chrome."""
+    state = load_state(one_running(args.account or claude_account(), args.instance))
+    raise_window(state["display"], state["chrome"])
+    env = {k: v for k, v in os.environ.items() if k != "WAYLAND_DISPLAY"}
+    sys.exit(subprocess.run(args.command, env={**env, "DISPLAY": f":{state['display']}"}).returncode)
+
+
 def cmd_setup(args):
-    """Open the setup pages again and forget the deviceId, for a user who
-    closed them or reinstalled the extension."""
+    """Show the setup pages again. --forget: the extension was reinstalled, so
+    its ID changed and has to be learned again."""
     with start_lock():
         dest = one_running(args.account or claude_account(), args.instance)
-        set_meta(dest, device=None)
+        if args.forget:
+            browsers = Browsers()
+            try:
+                if meta(dest).get("device") in {d["deviceId"] for d in list_devices(browsers)}:
+                    sys.exit("error: its extension is connected, so sessions may be using it; not forgetting its ID")
+            finally:
+                browsers.close()
+            set_meta(dest, device=None)
         set_up_with_user(dest, load_state(dest), ["https://claude.ai/login", OPTIONS_PAGE], again=True)
 
 
@@ -1122,7 +1216,12 @@ def main():
     sub.add_parser("stop-display", help="close the nested X server; browsers in it exit").set_defaults(fn=cmd_stop_display)
     u = sub.add_parser("setup", help="bring one to the front and open its login pages again")
     u.add_argument("instance", nargs="?")
+    u.add_argument("--forget", action="store_true", help="the extension was reinstalled: learn its new ID")
     u.set_defaults(fn=cmd_setup)
+    v = sub.add_parser("x", help="run an X command (xdotool, import) with this Chrome in front on the nested display")
+    v.add_argument("instance")
+    v.add_argument("command", nargs=argparse.REMAINDER)
+    v.set_defaults(fn=cmd_x)
     t = sub.add_parser("stop", help="close one nested Chrome; other sessions may be using it")
     t.add_argument("instance", nargs="?")
     t.set_defaults(fn=cmd_stop)
