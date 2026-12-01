@@ -377,9 +377,15 @@ class Validate(Base):
         self.find(b)
         self.assertEqual(b.tabs["new"], [5])
 
-    def test_previous_selection_restored(self):
+    def test_default_left_on_the_working_chrome(self):
         b = self.browsers(dev("old", 1, use=True), dev("new", 2))
         self.find(b)
+        self.assertEqual(b.selected, "new")
+
+    def test_default_put_back_if_it_does_not_work(self):
+        b = self.browsers(dev("old", 1, use=True), dev("new", 2), new=self.other)
+        with self.assertRaises(nc.NotConnected):
+            self.find(b)
         self.assertEqual(b.selected, "old")
 
 class Identify(Base):
@@ -703,6 +709,66 @@ class Slots(Base):
         nc.grant_session("sid-1", "/x", "OLD")
         self.start(fails=True)
         self.assertIsNone(nc.load_grant("sid-1"))
+
+    def records(self):
+        dest = os.path.join(self.root, self.base)
+        nc.grant_session("a", dest, "A")
+        nc.grant_session("b", dest, "A")
+        nc.grant_session("c", dest + "-2", "C")
+
+    def left(self):
+        return [s for s in "abc" if nc.load_grant(s)]
+
+    def quiet(self, f, **kw):
+        class Args:
+            account, instance, forget = ME, None, False
+        for k, v in kw.items():
+            setattr(Args, k, v)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            f(Args)
+
+    def test_stop_deletes_the_records_of_that_chrome_only(self):
+        self.running(ok="A")
+        self.killed = list(self.procs)
+        self.records()
+        self.quiet(nc.cmd_stop)
+        self.assertEqual(self.left(), ["c"])
+
+    def test_stop_display_deletes_all_records(self):
+        self.records()
+        nc.save_state(nc.display_dir(), {"display": 77})
+        self.addCleanup(setattr, nc, "alive", nc.alive)
+        nc.alive = lambda state, key: key == "xephyr"
+        self.addCleanup(setattr, nc, "stop_recorded", nc.stop_recorded)
+        nc.stop_recorded = lambda *a: None
+        self.quiet(nc.cmd_stop_display)
+        self.assertEqual(self.left(), [])
+
+    def test_forget_deletes_the_records(self):
+        self.running(ok="A")
+        self.records()
+        class B:
+            def close(self): pass
+        for name, fake in (("Browsers", B), ("list_devices", lambda b: [])):
+            self.addCleanup(setattr, nc, name, getattr(nc, name))
+            setattr(nc, name, fake)
+        with self.assertRaises(SystemExit):
+            self.quiet(nc.cmd_setup, forget=True)
+        self.assertEqual(self.left(), ["c"])
+
+    def test_refresh_deletes_the_records(self):
+        self.stopped()
+        self.ok[self.base] = "NEW"
+        self.records()
+        self.start(refresh=True)
+        self.assertEqual(self.left(), ["c"])
+
+    def test_restarting_a_hung_chrome_keeps_other_sessions_records(self):
+        self.running(ok=[None, "A"], device="A")
+        self.hung, self.killed = True, list(self.procs)
+        self.records()
+        self.start()
+        self.assertEqual(self.left(), ["a", "b", "c"])
 
     def test_device_id_kept_with_the_profile(self):
         self.running(ok="A")

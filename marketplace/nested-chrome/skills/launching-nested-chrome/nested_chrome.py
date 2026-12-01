@@ -39,6 +39,9 @@ import sys
 import time
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves it out
+from grants import grant_file, grant_session, load_grant, revoke_chrome, save_grant  # noqa: E402
+
 CHROME_DIR = os.path.expanduser("~/.config/google-chrome")
 CLAUDE_EXT = "fcoeoabgfenejglbffodgkkbkcdhcgfn"  # Claude in Chrome
 NATIVE_HOST = "com.anthropic.claude_code_browser_extension.json"
@@ -626,6 +629,7 @@ def probe_device(browsers, device, dest, tab_timeout):
 def find_device(browsers, device, dest, timeout=90, poll=2, tab_timeout=20):
     """deviceId of the Claude extension in the Chrome of `dest`, proven to work.
 
+    Leaves Claude Code's saved default on it, or as it was if it does not work.
     Opens a tab only in the device whose ID is known to be this profile's.
     """
     in_use = None
@@ -644,8 +648,7 @@ def find_device(browsers, device, dest, timeout=90, poll=2, tab_timeout=20):
                 return d["deviceId"]
             except (NotConnected, McpError) as e:
                 tried[key] = f"device {d['deviceId']}: {e}"
-            finally:
-                # The selection is shared with other Claude sessions.
+                # Where Claude Code moves a session whose browser disconnects.
                 if in_use and in_use != d["deviceId"]:
                     with contextlib.suppress(McpError):
                         browsers.call("select_browser", deviceId=in_use)
@@ -653,40 +656,6 @@ def find_device(browsers, device, dest, timeout=90, poll=2, tab_timeout=20):
             break
         time.sleep(poll)
     raise NotConnected("; ".join(tried.values()) or "the extension did not connect to Claude Code")
-
-
-def grant_file(sid):
-    if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9-]+", sid):
-        return None
-    d = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~/.cache"), "nested-chrome-sessions")
-    os.makedirs(d, mode=0o700, exist_ok=True)
-    return os.path.join(d, sid + ".json")
-
-
-def load_grant(sid):
-    """The one browser this Claude session may use; hooks/guard_browser.py
-    refuses every other one."""
-    path = grant_file(sid)
-    try:
-        with open(path or os.devnull) as f:
-            return json.load(f) if path else None
-    except FileNotFoundError:
-        return None
-
-
-def save_grant(sid, grant):
-    path = grant_file(sid)
-    if path and grant is None:
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(path)
-    elif path:
-        with open(f"{path}.{os.getpid()}", "w") as f:
-            json.dump(grant, f)
-        os.replace(f.name, path)
-
-
-def grant_session(sid, dest, device):
-    save_grant(sid, {"dest": dest, "device": device, "selected": False})
 
 
 def identify(dest, state, account, args, skip, timeout):
@@ -971,6 +940,7 @@ def start(account, args):
         set_up_with_user(*waiting, pages=[OPTIONS_PAGE])
     if args.refresh:
         dest = first
+        revoke_chrome(dest)
     else:
         dest = next((d for d in existing if d not in up and source_matches(d, args)), None)
     n = 1
@@ -1039,6 +1009,7 @@ def cmd_setup(args):
             finally:
                 browsers.close()
             set_meta(dest, device=None)
+            revoke_chrome(dest)
         set_up_with_user(dest, load_state(dest), ["https://claude.ai/login", OPTIONS_PAGE], again=True)
 
 
@@ -1142,6 +1113,7 @@ def cmd_stop(args):
     account = args.account or claude_account()
     with start_lock():
         dest = one_running(account, args.instance)
+        revoke_chrome(dest)
         stop_recorded(dest, load_state(dest), BROWSER_KEYS)
     print(f"stopped {os.path.basename(dest)}; the nested display stays open")
 
@@ -1151,6 +1123,7 @@ def cmd_stop_display(args):
     state = load_state(d)
     if not state or not alive(state, "xephyr"):
         sys.exit("no nested display is running")
+    revoke_chrome()
     stop_recorded(d, state, SERVER_KEYS)
     print(f"closed the nested display :{state['display']}")
 

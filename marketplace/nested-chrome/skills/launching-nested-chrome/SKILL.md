@@ -1,6 +1,6 @@
 ---
 name: launching-nested-chrome
-description: Use when a website must be driven with the Claude in Chrome tools and no deviceId for this session is known yet, no browser is connected, several are connected and it is unclear which to select, or the selected browser stopped responding (timeouts, disconnected, not in list_connected_browsers). Linux desktops only.
+description: Use when a website must be driven with the Claude in Chrome tools and no deviceId for this session is known yet, no browser is connected, several are connected and it is unclear which to select, a browser call was refused by a hook, or the selected browser stopped responding (timeouts, disconnected, not in list_connected_browsers). Linux desktops only.
 ---
 
 # Getting a nested Chrome
@@ -26,6 +26,7 @@ mcp__claude-in-chrome__ tools.
 | No deviceId known in this session | `start`, then `select_browser` |
 | deviceId known, any page to open, read or click | the mcp__claude-in-chrome__ tool itself |
 | Calls on the deviceId time out, or it is disconnected | `start`, then `select_browser` with the ID it prints |
+| A hook refused a call | what it says: `select_browser`, or `start` and then `select_browser` |
 | Work finished | `tabs_close_mcp` for your own tabs; Chrome and the display stay running |
 
 `start` takes no URL. Open pages with `navigate`.
