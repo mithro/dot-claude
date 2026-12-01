@@ -85,6 +85,35 @@ class Pick(Base):
         self.assertEqual(nc.pick_profile(ME)["dir"], "A")
 
 
+class Extension(Base):
+    def state(self, settings):
+        self.profiles(A=(ME, "", ""))
+        path = os.path.join(nc.CHROME_DIR, "A", "Preferences")
+        write_json(path, {"extensions": {"settings": {nc.CLAUDE_EXT: settings}}})
+        return next(nc.chrome_profiles())["claude_ext"]
+
+    def test_enabled(self):
+        self.assertEqual(self.state({"disable_reasons": []}), "yes")
+
+    def test_disabled_by_user(self):
+        self.assertEqual(self.state({"disable_reasons": [1]}), "disabled")
+
+    def test_start_warns_about_disabled_extension(self):
+        self.state({"disable_reasons": [1]})
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            nc.pick_profile(ME)
+        self.assertIn("disabled", err.getvalue())
+
+
+class Harden(Base):
+    def test_no_restore_bubble_from_the_running_source_profile(self):
+        os.makedirs(os.path.join(self.root, "Default"))
+        path = os.path.join(self.root, "Default", "Preferences")
+        write_json(path, {"profile": {"exit_type": "Crashed"}})
+        nc.harden_prefs(self.root, self.root)
+        self.assertEqual(json.load(open(path))["profile"]["exit_type"], "Normal")
+
+
 class Scrub(Base):
     def setUp(self):
         super().setUp()

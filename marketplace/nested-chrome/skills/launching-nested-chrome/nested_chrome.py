@@ -71,17 +71,20 @@ def claude_account():
     return json.loads(out)["email"]
 
 
-def primary_account(path):
+def read_prefs(path):
+    try:
+        with open(os.path.join(path, "Preferences")) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+
+
+def primary_account(prefs):
     """Email of the Google account a profile is signed in to Chrome with.
 
     account_info also lists accounts only signed in on the web; the primary
     one is the one google.services.account_id names.
     """
-    try:
-        with open(os.path.join(path, "Preferences")) as f:
-            prefs = json.load(f)
-    except FileNotFoundError:
-        return ""
     primary = prefs.get("google", {}).get("services", {}).get("account_id")
     for a in prefs.get("account_info", []):
         if primary and primary in (a.get("account_id"), a.get("gaia")):
@@ -89,17 +92,25 @@ def primary_account(path):
     return ""
 
 
+def claude_ext_state(path, prefs):
+    if not os.path.isdir(os.path.join(path, "Extensions", CLAUDE_EXT)):
+        return "no"
+    ext = prefs.get("extensions", {}).get("settings", {}).get(CLAUDE_EXT, {})
+    return "disabled" if ext.get("disable_reasons") else "yes"
+
+
 def chrome_profiles():
     state = json.load(open(os.path.join(CHROME_DIR, "Local State")))
     for pdir, info in state["profile"]["info_cache"].items():
         path = os.path.join(CHROME_DIR, pdir)
+        prefs = read_prefs(path)
         yield {
             "dir": pdir,
             "name": info.get("name", ""),
             # Non-empty only when the profile is signed in to Chrome itself
             # (the identity Chrome sync uses), not just to websites.
-            "chrome_account": info.get("user_name", "") or primary_account(path),
-            "claude_ext": os.path.isdir(os.path.join(path, "Extensions", CLAUDE_EXT)),
+            "chrome_account": info.get("user_name", "") or primary_account(prefs),
+            "claude_ext": claude_ext_state(path, prefs),
         }
 
 
@@ -147,8 +158,10 @@ def pick_profile(account, wanted=None):
         sys.exit(f"error: {len(matches)} Chrome profiles match {wanted or account!r}; "
                  "run `profiles` and pass --profile DIR, or --fresh for an empty profile")
     p = matches[0]
-    if not p["claude_ext"]:
-        print(f"warning: profile {p['dir']!r} does not have the Claude in Chrome extension", file=sys.stderr)
+    if p["claude_ext"] != "yes":
+        what = "does not have" if p["claude_ext"] == "no" else "has disabled"
+        print(f"warning: profile {p['dir']!r} {what} the Claude in Chrome extension, so the copy "
+              "will not pair with Claude Code (CDP still works)", file=sys.stderr)
     return p
 
 
@@ -220,6 +233,7 @@ def harden_prefs(build, dest):
     put("download.prompt_for_download", False)   # file dialogs can open via the host portal
     put("download.default_directory", os.path.join(dest, "Downloads"))
     put("session.restore_on_startup", 5)         # start on the new tab page
+    put("profile.exit_type", "Normal")           # a running Chrome's profile says "Crashed"
     put("browser.has_seen_welcome_page", True)
     os.makedirs(os.path.join(build, "Downloads"), exist_ok=True)
     json.dump(prefs, open(path, "w"))
@@ -358,7 +372,7 @@ def cmd_profiles(args):
     matches = [p["dir"] for p in matching_profiles(account, profiles)]
     for p in profiles:
         print(f"{'*' if p['dir'] in matches else ' '} {p['dir']:<12} name={p['name']!r:<24} "
-              f"account={p['chrome_account'] or '-':<28} claude-ext={'yes' if p['claude_ext'] else 'no'}")
+              f"account={p['chrome_account'] or '-':<28} claude-ext={p['claude_ext']}")
     print("\naccount = the Google account the profile is signed in to Chrome with."
           "\n* = signed in as the Claude account or, if no profile is, named after it;"
           "\n    `start` copies it without its Chrome sign-in and sync identity."
