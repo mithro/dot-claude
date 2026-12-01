@@ -39,9 +39,12 @@ DISPLAY=:<n> import -window root -resize 60% shot.png   # look at it
   Chrome runs with sync and Chrome sign-in off. Website logins stay.
 - The match is on the Google account. Which Claude account the extension is
   signed in to is not checked; confirm after launch.
-- No match? Use `start --fresh`: the user installs the extension from the
-  Web Store inside the nested window and signs in there. Never fall back to
-  a profile of another account.
+- `start` installs and enables the Claude in Chrome extension in every nested
+  profile, even if it is missing or turned off in the source profile. A
+  missing one is taken from another local profile, code only, so its Claude
+  login is not: the user signs in to it in the nested window.
+- No match? Use `start --fresh` (empty profile). The user signs in there.
+  Never fall back to a profile of another account.
 - The copy carries everything else in that profile: website logins, saved
   passwords, history, extensions. Say so to the user before copying.
 

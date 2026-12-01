@@ -98,11 +98,104 @@ class Extension(Base):
     def test_disabled_by_user(self):
         self.assertEqual(self.state({"disable_reasons": [1]}), "disabled")
 
-    def test_start_warns_about_disabled_extension(self):
-        self.state({"disable_reasons": [1]})
+
+class InstallExtension(Base):
+    """ensure_claude_ext on a build dir, with profile A as possible donor."""
+
+    def setUp(self):
+        super().setUp()
+        self.profiles(A=("donor", "", ""))
+        self.donor = os.path.join(nc.CHROME_DIR, "A")
+        ext = os.path.join(self.donor, "Extensions", nc.CLAUDE_EXT, "1.0_0")
+        os.makedirs(ext)
+        write_json(os.path.join(ext, "manifest.json"), {"version": "1.0"})
+        data = os.path.join(self.donor, "Local Extension Settings", nc.CLAUDE_EXT)
+        os.makedirs(data)
+        open(os.path.join(data, "x"), "w").write(SECRET)
+        self.entry(self.donor, {"path": nc.CLAUDE_EXT + "/1.0_0", "disable_reasons": [], "location": 1,
+                                "serviceworkerevents": ["x"], "preferences": {"a": SECRET}})
+        self.build = os.path.join(self.root, "build")
+        self.dest = os.path.join(self.build, "Default")
+        os.makedirs(self.dest)
+
+    def entry(self, path, value):
+        write_json(os.path.join(path, "Preferences"), {
+            "extensions": {"settings": {nc.CLAUDE_EXT: value}},
+            "protection": {"macs": {"extensions": {"settings": {nc.CLAUDE_EXT: "m", "other": "m"}}}}})
+
+    def ensure(self):
         with contextlib.redirect_stderr(io.StringIO()) as err:
-            nc.pick_profile(ME)
-        self.assertIn("disabled", err.getvalue())
+            nc.ensure_claude_ext(self.build)
+        return err.getvalue()
+
+    def prefs(self):
+        return json.load(open(os.path.join(self.dest, "Preferences")))
+
+    def result(self):
+        return self.prefs()["extensions"]["settings"][nc.CLAUDE_EXT]
+
+    def have(self, *reasons):
+        os.makedirs(os.path.join(self.dest, "Extensions", nc.CLAUDE_EXT, "1.0_0"))
+        self.entry(self.dest, {"path": "mine", "disable_reasons": list(reasons)})
+
+    def test_user_disabled_is_enabled(self):
+        self.have(1)
+        self.ensure()
+        self.assertEqual(self.result(), {"path": "mine", "disable_reasons": []})
+
+    def test_integrity_hash_of_changed_entry_dropped_others_kept(self):
+        self.have(1)
+        self.ensure()
+        self.assertEqual(self.prefs()["protection"]["macs"]["extensions"]["settings"], {"other": "m"})
+
+    def test_chromes_own_disable_reasons_kept_and_reported(self):
+        self.have(1, 2)
+        err = self.ensure()
+        self.assertEqual(self.result()["disable_reasons"], [2])
+        self.assertIn("2", err)
+
+    def test_missing_is_installed_enabled_from_donor(self):
+        self.assertEqual(self.ensure(), "")
+        self.assertEqual(self.result()["disable_reasons"], [])
+        self.assertTrue(os.path.exists(os.path.join(
+            self.dest, "Extensions", nc.CLAUDE_EXT, "1.0_0", "manifest.json")))
+
+    def test_donor_login_and_runtime_state_not_copied(self):
+        self.ensure()
+        self.assertFalse(os.path.exists(os.path.join(self.dest, "Local Extension Settings")))
+        self.assertNotIn(SECRET, json.dumps(self.prefs()))
+        self.assertNotIn("serviceworkerevents", self.result())
+
+    def test_donor_disabled_by_user_still_serves(self):
+        self.entry(self.donor, {"path": nc.CLAUDE_EXT + "/1.0_0", "disable_reasons": [1]})
+        self.ensure()
+        self.assertEqual(self.result()["disable_reasons"], [])
+
+    def test_donor_disabled_by_chrome_is_not_used(self):
+        self.entry(self.donor, {"path": nc.CLAUDE_EXT + "/1.0_0", "disable_reasons": [1024]})
+        self.assertIn("Web Store", self.ensure())
+        self.assertFalse(os.path.exists(os.path.join(self.dest, "Extensions")))
+
+    def test_path_outside_the_extension_dir_is_not_copied(self):
+        self.entry(self.donor, {"path": "../../elsewhere", "disable_reasons": []})
+        self.assertIn("Web Store", self.ensure())
+
+    def test_start_enables_it_in_an_existing_nested_profile(self):
+        self.have(1)
+        def launched(*a, **k):
+            raise InterruptedError
+        for name, fake in (("nested_dir", lambda a: self.build), ("spawn", launched)):
+            self.addCleanup(setattr, nc, name, getattr(nc, name))
+            setattr(nc, name, fake)
+        class Args:
+            account, profile, fresh, refresh, size = ME, None, False, False, "10x10"
+        with self.assertRaises(InterruptedError):
+            nc.cmd_start(Args)
+        self.assertEqual(self.result()["disable_reasons"], [])
+
+    def test_no_chrome_profiles_at_all(self):
+        os.remove(os.path.join(nc.CHROME_DIR, "Local State"))
+        self.assertIn("Web Store", self.ensure())
 
 
 class Harden(Base):

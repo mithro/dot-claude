@@ -34,6 +34,12 @@ import urllib.request
 CHROME_DIR = os.path.expanduser("~/.config/google-chrome")
 CLAUDE_EXT = "fcoeoabgfenejglbffodgkkbkcdhcgfn"  # Claude in Chrome
 NATIVE_HOST = "com.anthropic.claude_code_browser_extension.json"
+DISABLED_BY_USER = 1  # Chrome's disable reason for the switch in chrome://extensions
+# What registers an installed extension; the rest is runtime state.
+EXT_REGISTRATION = {"active_permissions", "creation_flags", "cws-info", "first_install_time", "from_webstore",
+                    "granted_permissions", "last_update_time", "location", "manifest", "path",
+                    "was_installed_by_default", "was_installed_by_oem", "withholding_permissions",
+                    "disable_reasons"}
 STATE_FILE = "nested-chrome.json"
 # Text that must be in the command line of each process the state file names.
 PROCESS_MARK = {"xephyr": "Xephyr", "clipbridge": "clipbridge", "chrome": "chrome"}
@@ -157,12 +163,7 @@ def pick_profile(account, wanted=None):
     if len(matches) != 1:
         sys.exit(f"error: {len(matches)} Chrome profiles match {wanted or account!r}; "
                  "run `profiles` and pass --profile DIR, or --fresh for an empty profile")
-    p = matches[0]
-    if p["claude_ext"] != "yes":
-        what = "does not have" if p["claude_ext"] == "no" else "has disabled"
-        print(f"warning: profile {p['dir']!r} {what} the Claude in Chrome extension, so the copy "
-              "will not pair with Claude Code (CDP still works)", file=sys.stderr)
-    return p
+    return matches[0]
 
 
 def copy_profile(src, dest):
@@ -237,6 +238,50 @@ def harden_prefs(build, dest):
     put("browser.has_seen_welcome_page", True)
     os.makedirs(os.path.join(build, "Downloads"), exist_ok=True)
     json.dump(prefs, open(path, "w"))
+
+
+def ext_donor():
+    """(extension dir, its registration) of the Claude extension in a local profile."""
+    if not os.path.exists(os.path.join(CHROME_DIR, "Local State")):
+        return None
+    for p in chrome_profiles():
+        path = os.path.join(CHROME_DIR, p["dir"])
+        entry = read_prefs(path).get("extensions", {}).get("settings", {}).get(CLAUDE_EXT, {})
+        rel = entry.get("path", "")
+        src = os.path.join(path, "Extensions", rel)
+        if (re.fullmatch(CLAUDE_EXT + r"/[0-9._]+", rel) and os.path.exists(os.path.join(src, "manifest.json"))
+                and not set(entry.get("disable_reasons", [])) - {DISABLED_BY_USER}):
+            return src, entry
+    return None
+
+
+def ensure_claude_ext(build):
+    """Install (from another local profile) and enable the Claude extension in
+    the nested profile. Takes the code and registration only: the extension's
+    stored data, which holds its Claude login, is never taken from a donor."""
+    d = os.path.join(build, "Default")
+    prefs = read_prefs(d)
+    settings = prefs.setdefault("extensions", {}).setdefault("settings", {})
+    if not (settings.get(CLAUDE_EXT) and os.path.isdir(os.path.join(d, "Extensions", CLAUDE_EXT))):
+        donor = ext_donor()
+        if not donor:
+            print("warning: no local profile to install the Claude in Chrome extension from; "
+                  "install it from the Web Store in the nested window", file=sys.stderr)
+            return
+        src, entry = donor
+        shutil.copytree(src, os.path.join(d, "Extensions", entry["path"]), dirs_exist_ok=True)
+        settings[CLAUDE_EXT] = {k: v for k, v in entry.items() if k in EXT_REGISTRATION}
+    entry = settings[CLAUDE_EXT]
+    entry["disable_reasons"] = [r for r in entry.get("disable_reasons", []) if r != DISABLED_BY_USER]
+    if entry["disable_reasons"]:
+        print(f"warning: Chrome itself disabled the Claude extension (reasons {entry['disable_reasons']}); "
+              "left as is, see chrome://extensions in the nested window", file=sys.stderr)
+    macs = prefs.get("protection", {}).get("macs", {}).get("extensions", {})
+    for k in ("settings", "settings_encrypted_hash"):
+        if isinstance(macs.get(k), dict):
+            macs[k].pop(CLAUDE_EXT, None)  # hash of the entry before the change
+    with open(os.path.join(d, "Preferences"), "w") as f:
+        json.dump(prefs, f)
 
 
 def install_native_host(dest):
@@ -430,6 +475,7 @@ def cmd_start(args):
         except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)  # it may still hold sign-in tokens
             raise
+    ensure_claude_ext(dest)
 
     display = free_display()
     host = os.environ.get("DISPLAY", ":0")
@@ -558,7 +604,7 @@ def main():
     sub.add_parser("profiles").set_defaults(fn=cmd_profiles)
     s = sub.add_parser("start")
     s.add_argument("--profile", help="Chrome profile directory to copy, e.g. 'Profile 2'")
-    s.add_argument("--fresh", action="store_true", help="empty profile: in the nested window, install Claude in Chrome from the Web Store and sign it in")
+    s.add_argument("--fresh", action="store_true", help="empty profile with the Claude extension; sign it in in the nested window")
     s.add_argument("--refresh", action="store_true", help="delete the copy (and logins made in it) and copy again")
     s.add_argument("--size", default="1500x950")
     s.add_argument("--port", type=int, help="fixed CDP port (default: a free port Chrome picks; `start` prints it)")
