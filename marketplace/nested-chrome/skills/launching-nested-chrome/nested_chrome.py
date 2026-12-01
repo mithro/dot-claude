@@ -174,6 +174,26 @@ def purpose_dir(name):
     return os.path.join(CONFIG_DIR, f"chrome-purpose-{name}")
 
 
+def purpose_settings(args):
+    """What a single-purpose profile was given besides its name."""
+    out = {}
+    if args.home:
+        if not re.match(r"https://\S+$", args.home):
+            sys.exit(f"error: --home must be an https URL, not {args.home!r}")
+        out["home"] = args.home
+    if args.color:
+        color = args.color.removeprefix("#")
+        if not re.fullmatch(r"[0-9A-Fa-f]{6}", color):
+            sys.exit(f"error: --color must be RRGGBB, not {args.color!r}")
+        out["color"] = color
+    return out
+
+
+def home_args(dest):
+    home = meta(dest).get("home")
+    return [home] if home else []
+
+
 def all_profiles(account):
     """Every profile this script manages: the account's general-purpose ones
     and the single-purpose ones."""
@@ -309,6 +329,23 @@ def harden_prefs(build, dest):
     put("session.restore_on_startup", 5)         # start on the new tab page
     put("profile.exit_type", "Normal")           # a running Chrome's profile says "Crashed"
     put("browser.has_seen_welcome_page", True)
+    m = meta(dest)
+    if m.get("purpose"):
+        # Chrome drops session cookies, and with them some logins, unless it is
+        # to continue where it left off. No tabs return: drop_session().
+        put("session.restore_on_startup", 1)
+        put("credentials_enable_service", True)
+        put("autofill.profile_enabled", False)
+        put("autofill.credit_card_enabled", False)
+        put("search.suggest_enabled", False)
+        put("translate.enabled", False)
+        put("profile.name", f"{m['purpose']} (Claude)")
+        if m.get("color"):  # so that the window is recognisable
+            put("browser.theme.user_color2", (0xFF000000 | int(m["color"], 16)) - (1 << 32))
+            put("browser.theme.color_variant2", 3)
+            put("browser.theme.color_scheme2", 2)
+            put("browser.theme.is_grayscale2", False)
+            put("extensions.theme", {"id": "user_color_theme_id", "system_theme": 0})
     os.makedirs(os.path.join(build, "Downloads"), exist_ok=True)
     json.dump(prefs, open(path, "w"))
 
@@ -402,7 +439,16 @@ def free_display(start=40):
     return n
 
 
+def scoped(cmd):
+    """Run in a systemd scope of its own, so that it outlives the terminal
+    (systemd-run execs cmd, so the pid is cmd's)."""
+    if not run_systemd("systemctl", "--user", "show-environment"):
+        return cmd
+    return ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--", *cmd]
+
+
 def spawn(cmd, env=None, log=None):
+    cmd = scoped(cmd)
     out = open(log, "ab") if log else subprocess.DEVNULL
     return subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=out,
                             stderr=subprocess.STDOUT, start_new_session=True).pid
@@ -892,6 +938,7 @@ def cmd_start(args):
 
 
 def report(dest, state, device):
+    ensure_logout_guard(dest, state)
     state["device"], state["setup_pages"] = device, False
     save_state(dest, state)
     set_meta(dest, device=device)
@@ -1064,10 +1111,67 @@ def one_running(account, name):
     return chosen[0]
 
 
+def run_systemd(*cmd):
+    """Whether this systemd command succeeded."""
+    try:
+        return subprocess.run(cmd, capture_output=True).returncode == 0
+    except FileNotFoundError:
+        return False
+
+
+def unit_of(pid):
+    """The systemd unit a process is in now."""
+    try:
+        with open(f"/proc/{pid}/cgroup") as f:
+            name = f.read().strip().rsplit("/", 1)[-1]
+    except OSError:
+        return None
+    return name if name.endswith((".scope", ".service")) else None
+
+
+def ensure_logout_guard(dest, state):
+    """A user unit that does nothing until logout or shutdown, when it closes
+    this Chrome properly (close_windows) before it and the desktop are killed.
+    Ordered after the unit Chrome is in, as Chrome moves itself into a scope of
+    its own. It runs a copy of this file, as a plugin update removes it."""
+    name, pid = os.path.basename(dest), state["chrome"]
+    guard = f"nested-chrome-close-{pid}"
+    if run_systemd("systemctl", "--user", "-q", "is-active", guard):
+        return  # restarting it would close Chrome
+    copy = os.path.join(display_dir(), "guard")
+    os.makedirs(copy, mode=0o700, exist_ok=True)
+    here = os.path.dirname(os.path.abspath(__file__))
+    for f in ("nested_chrome.py", "grants.py"):
+        shutil.copy2(os.path.join(here, f), os.path.join(copy, f + ".new"))
+        os.replace(os.path.join(copy, f + ".new"), os.path.join(copy, f))
+    own = unit_of(pid)
+    server = unit_of((load_state(display_dir()) or {}).get("xephyr"))
+    after = " ".join(u for u in (own, server, "graphical-session.target") if u)
+    if not own or not run_systemd(
+            "systemd-run", "--user", "--quiet", "--collect", f"--unit={guard}",
+            "-p", "Type=oneshot", "-p", "RemainAfterExit=yes", "-p", "TimeoutStopSec=60",
+            "-p", f"After={after}", "-p", f"BindsTo={own}", "-p", "PartOf=graphical-session.target",
+            "-p", f"ExecStop=/usr/bin/python3 -I {copy}/nested_chrome.py --account {state['account']} close-chrome {name} {pid}",
+            "-E", f"XDG_RUNTIME_DIR={os.environ.get('XDG_RUNTIME_DIR', '')}", "/bin/true"):
+        print("warning: could not install the logout guard; run `stop` before you log out, or logins that "
+              "sites save when closed are lost", file=sys.stderr)
+
+
+def cmd_close_chrome(args):
+    """What the logout guard runs: close this Chrome, unless it is gone or is
+    by now another one."""
+    for dest in all_profiles(args.account or claude_account()):
+        st = load_state(dest)
+        if os.path.basename(dest) == args.instance and st and alive(st, "chrome") and st["chrome"] == args.pid:
+            revoke_chrome(dest)
+            close_chrome(dest, st)
+
+
 def cmd_adopt(args):
     """Turn an existing dedicated user-data-dir into a single-purpose profile.
     It is moved, not copied: a login used by two copies breaks."""
     src, dest = os.path.abspath(args.directory), purpose_dir(args.purpose)
+    settings = purpose_settings(args)
     real, own = os.path.realpath(src), os.path.realpath(CHROME_DIR)
     if os.path.commonpath([real, own]) in (real, own):
         sys.exit("error: that is the user's own Chrome")
@@ -1079,7 +1183,7 @@ def cmd_adopt(args):
         if os.path.lexists(dest):
             sys.exit(f"error: {dest} exists already")
         os.rename(src, dest)
-        set_meta(dest, profile=None, purpose=args.purpose, device=args.device)
+        set_meta(dest, profile=None, purpose=args.purpose, device=args.device, **settings)
     print(f"{src} -> {dest}; now run `start --purpose {args.purpose}`")
 
 
@@ -1145,8 +1249,11 @@ def launch(dest, account, args):
         except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)  # it may still hold sign-in tokens
             raise
+    if args.purpose:
+        set_meta(dest, **purpose_settings(args))
     drop_session(dest)
     harden_prefs(dest, dest)
+    install_native_host(dest)
     ensure_claude_ext(dest)
 
     display = ensure_display(args.size)["display"]
@@ -1168,7 +1275,7 @@ def launch(dest, account, args):
         state["devices_before"] = [[d["deviceId"], d["connectedAt"]] for d in list_devices(browsers)]
     finally:
         browsers.close()
-    record(dest, state, "chrome", spawn(chrome_command(dest, display_size(display, args.size), args.port, args.cdp),
+    record(dest, state, "chrome", spawn(chrome_command(dest, display_size(display, args.size), args.port, args.cdp) + home_args(dest),
                                         env=env, log=os.path.join(dest, "chrome.log")))
     active = None
     for _ in range(60):
@@ -1190,6 +1297,7 @@ def launch(dest, account, args):
     if active:
         state["port"], state["ws_path"] = active
         save_state(dest, state)
+    ensure_logout_guard(dest, state)
     return state
 
 
@@ -1281,6 +1389,8 @@ def main():
     s.add_argument("--fresh", action="store_true", help="empty profile with the Claude extension; sign it in in the nested window")
     s.add_argument("--refresh", action="store_true", help="delete the copy (and logins made in it) and copy again")
     s.add_argument("--purpose", metavar="NAME", help="the single-purpose profile NAME instead of a general-purpose one (with --fresh: create it)")
+    s.add_argument("--home", metavar="URL", help="with --purpose: page to open whenever this profile starts (remembered)")
+    s.add_argument("--color", metavar="RRGGBB", help="with --purpose: theme colour of its window (remembered)")
     s.add_argument("--size", default="1500x950")
     s.add_argument("--cdp", action="store_true", help="remote debugging for cdp_eval.py on a free port `start` prints (no password; sites see an automated browser)")
     s.add_argument("--port", type=int, help="like --cdp, on this port")
@@ -1295,6 +1405,12 @@ def main():
     w = sub.add_parser("adopt", help="make an existing dedicated user-data-dir a single-purpose profile")
     w.add_argument("directory")
     w.add_argument("--purpose", required=True)
+    w.add_argument("--home", metavar="URL")
+    w.add_argument("--color", metavar="RRGGBB")
+    k = sub.add_parser("close-chrome", help="(run by the logout guard)")
+    k.add_argument("instance")
+    k.add_argument("pid", type=int)
+    k.set_defaults(fn=cmd_close_chrome)
     w.add_argument("--device", help="deviceId of its Claude extension, if known")
     w.set_defaults(fn=cmd_adopt)
     v = sub.add_parser("x", help="run an X command (xdotool, import) with this Chrome in front on the nested display")

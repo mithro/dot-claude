@@ -35,6 +35,9 @@ class Base(unittest.TestCase):
         # Not the grants of real sessions: start revokes and replaces them.
         real = {k: os.environ.pop(k, None) for k in ("CLAUDE_CODE_SESSION_ID", "XDG_RUNTIME_DIR")}
         os.environ["XDG_RUNTIME_DIR"] = self.root
+        # Nor the user's real units.
+        self.addCleanup(setattr, nc, "run_systemd", nc.run_systemd)
+        nc.run_systemd = lambda *cmd: False
         def restore():
             for k, v in real.items():
                 os.environ.pop(k, None)
@@ -469,6 +472,133 @@ class Isolation(Base):
         self.assertTrue(nc.grant_file("x").startswith(self.root))
 
 
+class PurposeProfile(Base):
+    def setUp(self):
+        super().setUp()
+        self.dest = os.path.join(self.root, "p")
+        os.makedirs(os.path.join(self.dest, "Default"))
+
+    def prefs(self, **m):
+        nc.set_meta(self.dest, **m)
+        nc.harden_prefs(self.dest, self.dest)
+        return nc.read_prefs(os.path.join(self.dest, "Default"))
+
+    def test_keeps_session_cookies_and_saved_passwords(self):
+        p = self.prefs(purpose="discord")
+        self.assertEqual(p["session"]["restore_on_startup"], 1)  # else Chrome drops session cookies
+        self.assertTrue(p["credentials_enable_service"])
+        self.assertEqual(p["profile"]["name"], "discord (Claude)")
+
+    def test_autofill_translate_and_suggestions_off(self):
+        p = self.prefs(purpose="discord")
+        self.assertEqual([p["autofill"]["profile_enabled"], p["autofill"]["credit_card_enabled"],
+                          p["translate"]["enabled"], p["search"]["suggest_enabled"]], [False] * 4)
+
+    def test_theme_colour(self):
+        self.assertEqual(self.prefs(purpose="d", color="5865F2")["browser"]["theme"]["user_color2"], 0xFF5865F2 - (1 << 32))
+
+    def test_no_colour_leaves_the_theme_alone(self):
+        self.assertNotIn("theme", self.prefs(purpose="d")["browser"])
+
+    def test_general_profiles_unchanged(self):
+        p = self.prefs(profile="Default")
+        self.assertEqual(p["session"]["restore_on_startup"], 5)
+        self.assertNotIn("credentials_enable_service", p)
+
+    def test_settings_survive_and_are_checked(self):
+        class A: home, color = "https://discord.com/channels/@me", "#5865f2"
+        self.assertEqual(nc.purpose_settings(A), {"home": A.home, "color": "5865f2"})
+        for home, color in (("file:///etc/passwd", None), ("javascript:1", None), ("--flag", None), (None, "blue"), (None, "12345")):
+            class B: pass
+            B.home, B.color = home, color
+            with self.assertRaises(SystemExit):
+                nc.purpose_settings(B)
+
+    def test_home_is_opened_on_launch_only_if_set(self):
+        self.assertEqual(nc.home_args(self.dest), [])
+        nc.set_meta(self.dest, purpose="d", home="https://discord.com/")
+        self.assertEqual(nc.home_args(self.dest), ["https://discord.com/"])
+
+
+class LogoutGuard(Base):
+    def setUp(self):
+        super().setUp()
+        self.log, self.active = [], False
+        self.addCleanup(setattr, nc, "CONFIG_DIR", nc.CONFIG_DIR)
+        nc.CONFIG_DIR = self.root
+        def fake(*cmd):
+            self.log.append(cmd)
+            return self.active if "is-active" in cmd else True
+        nc.run_systemd = fake
+        self.addCleanup(setattr, nc, "unit_of", nc.unit_of)
+        nc.unit_of = lambda pid: {10: "app-com.google.Chrome-10.scope", 20: "xephyr.scope"}.get(pid)
+        self.dest = os.path.join(self.root, "chrome-purpose-d")
+        self.state = {"account": ME, "display": 77, "chrome": 10, "boot_id": nc.boot_id(), "starts": {}}
+        nc.save_state(nc.display_dir(), {"display": 77, "xephyr": 20})
+
+    def guard(self):
+        nc.ensure_logout_guard(self.dest, self.state)
+
+    def test_stops_before_the_unit_chrome_really_runs_in_and_the_display(self):
+        # Chrome moves itself into a scope of its own, so the order has to
+        # name that one.
+        self.guard()
+        cmd = self.log[-1]
+        after = next(a for a in cmd if a.startswith("After="))
+        for unit in ("app-com.google.Chrome-10.scope", "xephyr.scope", "graphical-session.target"):
+            self.assertIn(unit, after)
+        for part in ("RemainAfterExit=yes", "BindsTo=app-com.google.Chrome-10.scope"):
+            self.assertIn(part, cmd)
+
+    def test_installed_once_per_chrome(self):
+        self.active = True
+        self.guard()
+        self.assertEqual(len(self.log), 1)  # asked only; restarting it would close Chrome
+
+    def test_names_the_chrome_by_pid_so_that_it_never_closes_the_next_one(self):
+        self.guard()
+        stop = next(a for a in self.log[-1] if a.startswith("ExecStop="))
+        self.assertTrue(stop.endswith("close-chrome chrome-purpose-d 10"), stop)
+
+    def test_close_chrome_only_if_it_is_still_that_one(self):
+        p = subprocess.Popen(["google-chrome --user-data-dir=x", "60"], executable="/usr/bin/sleep", start_new_session=True)
+        self.addCleanup(lambda: (p.poll() is None and p.kill(), p.wait()))
+        os.makedirs(self.dest)
+        nc.save_state(self.dest, dict(self.state, chrome=p.pid, starts={"chrome": nc.proc_start(p.pid)}))
+        closed = []
+        self.addCleanup(setattr, nc, "close_chrome", nc.close_chrome)
+        nc.close_chrome = lambda dest, st: closed.append(dest)
+        class Args: account, instance, pid = ME, "chrome-purpose-d", 10
+        nc.cmd_close_chrome(Args)
+        self.assertEqual(closed, [])
+        Args.pid = p.pid
+        nc.cmd_close_chrome(Args)
+        self.assertEqual(closed, [self.dest])
+
+    def test_runs_a_copy_that_a_plugin_update_cannot_remove(self):
+        self.guard()
+        stop = next(a for a in self.log[-1] if a.startswith("ExecStop="))
+        script = next(w for w in stop.split() if w.endswith("nested_chrome.py"))
+        self.assertTrue(script.startswith(self.root))
+        r = subprocess.run([sys.executable, "-I", script, "--help"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_spawned_programs_outlive_the_terminal(self):
+        cmd = nc.scoped(["prog", "--flag"])
+        self.assertEqual(cmd[-2:], ["prog", "--flag"])
+        self.assertIn("--scope", cmd)
+
+    def test_without_systemd_no_scope(self):
+        nc.run_systemd = lambda *a: False
+        self.assertEqual(nc.scoped(["prog"]), ["prog"])
+
+    def test_without_systemd_start_still_works(self):
+        nc.run_systemd = lambda *a: False
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.guard()
+        self.assertIn("logout", err.getvalue())
+
+
 class InNested(Base):
     def test_x_runs_on_the_nested_display_with_that_chrome_raised(self):
         log = []
@@ -884,9 +1014,17 @@ class Slots(Base):
         self.quiet(nc.cmd_stop_display)
         self.assertEqual((set(log[:-1]), log[-1]), ({p.pid for p in self.procs}, "display"))
 
+    def test_a_reused_chrome_gets_its_guard(self):
+        self.running(ok="A")
+        got = []
+        self.addCleanup(setattr, nc, "ensure_logout_guard", nc.ensure_logout_guard)
+        nc.ensure_logout_guard = lambda dest, st: got.append(st["chrome"])
+        self.start()
+        self.assertEqual(got, [self.procs[0].pid])
+
     # Adopting an existing dedicated profile
     def adopt(self, src, device="D", name="discord"):
-        class Args: account, directory, purpose = ME, src, name
+        class Args: account, directory, purpose, home, color = ME, src, name, None, None
         Args.device = device
         with contextlib.redirect_stdout(io.StringIO()):
             nc.cmd_adopt(Args)

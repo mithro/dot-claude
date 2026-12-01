@@ -30,6 +30,13 @@ typing. A Claude session must never use the wrong browser.
 Neither `start` ever returns a profile of the other kind. Both kinds run in the
 same nested display, under the same record and hook.
 
+A single-purpose profile can have a page that opens whenever it starts
+(`--home URL`) and a theme colour that makes its window recognisable
+(`--color RRGGBB`); both are remembered. It saves passwords, and keeps session
+cookies: Chrome drops those unless set to continue where it left off. No tabs
+come back, as the saved tabs are deleted before every start. Autofill of
+addresses and cards, translation and search suggestions are off.
+
 `adopt DIR --purpose NAME [--device ID]` turns an existing dedicated
 user-data-dir into a single-purpose profile by moving it (its Chrome must be
 closed), so its logins and deviceId stay as they are.
@@ -40,6 +47,13 @@ closed), so its logins and deviceId stay as they are.
 close the windows as their X button does (`WM_DELETE_WINDOW`). SIGTERM alone
 skips the pages' unload handlers, and a site that saves its login there
 (Discord) comes back logged out. A hung Chrome cannot be closed this way.
+
+At logout and shutdown a systemd user unit does the same: one per Chrome,
+`nested-chrome-close-<pid>`, which does nothing until it is stopped. It is
+ordered after the unit that Chrome is in (Chrome moves itself into a scope of
+its own), the display's and `graphical-session.target`, so it is stopped before
+them. It names its Chrome by pid, so it never closes the next one. Xephyr, the
+clipboard bridge and Chrome run in scopes, so they outlive the terminal.
 
 ## Three parts
 
@@ -137,8 +151,11 @@ Those checks belong in `start`.
 - `google-chrome` or `xdotool` run directly from Bash are covered by the skill's
   text only. `nested_chrome.py x <name> CMD` is the safe way.
 
-- Logout, shutdown or a crash end Chrome without closing its windows first, so a
-  login saved on unload is lost then. Run `stop` before shutting down.
+- A crash or power loss ends Chrome without closing its windows, so a login saved
+  on unload is lost then.
+- The logout guard is tested by stopping its units together, not by a real logout.
+- A page that asks "Leave site?" delays the close until it is killed after 10 s.
+- Nothing yet keeps a single-purpose profile to its own sites.
 
 ## Playwright
 
