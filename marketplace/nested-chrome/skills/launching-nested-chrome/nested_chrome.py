@@ -10,7 +10,7 @@ bridge lets the user copy on the desktop and paste in the nested browser
 (and back).
 
     nested_chrome.py profiles               list profiles, mark the match
-    nested_chrome.py start [URL ...]        copy profile if needed, launch
+    nested_chrome.py start [URL ...]        use the running Chrome, or copy the profile and launch
     nested_chrome.py status                 show what is running
     nested_chrome.py check                  prove the extension works, print its deviceId
     nested_chrome.py stop                   stop Chrome, leave the nested display open
@@ -23,6 +23,7 @@ xclip, xdotool and google-chrome.
 
 import argparse
 import contextlib
+import fcntl
 import json
 import os
 import re
@@ -582,7 +583,7 @@ def probe_device(browsers, device, dest, tab_timeout):
         browsers.call("tabs_close_mcp", tabId=tab)
 
 
-def find_device(browsers, before, dest, timeout=90, poll=2, tab_timeout=20):
+def find_device(browsers, before, dest, first=None, timeout=90, poll=2, tab_timeout=20):
     """deviceId of the Claude extension in the Chrome of `dest`, proven to work.
 
     Only connections made since `before` ([deviceId, connectedAt] pairs from
@@ -595,7 +596,7 @@ def find_device(browsers, before, dest, timeout=90, poll=2, tab_timeout=20):
         if not tried:
             in_use = next((d["deviceId"] for d in devices if d.get("inUse")), None)
         new = [d for d in devices if [d["deviceId"], d["connectedAt"]] not in before]
-        for d in sorted(new, key=lambda d: -d["connectedAt"]):
+        for d in sorted(new, key=lambda d: (d["deviceId"] != first, -d["connectedAt"])):
             key = (d["deviceId"], d["connectedAt"])
             if key in tried:
                 continue
@@ -620,7 +621,8 @@ def check_device(dest, state, **kw):
     try:
         browsers = Browsers()
         try:
-            device = find_device(browsers, state.get("devices_before", []), dest, **kw)
+            device = find_device(browsers, state.get("devices_before", []), dest,
+                                 first=state.get("device"), **kw)
         finally:
             browsers.close()
     except (NotConnected, McpError, OSError) as e:
@@ -716,13 +718,70 @@ def window_up(display, pid):
                           capture_output=True).returncode == 0
 
 
+def server_display():
+    state = load_state(display_dir())
+    return state["display"] if state and alive(state, "xephyr") else None
+
+
+@contextlib.contextmanager
+def start_lock():
+    """One start or stop at a time, so that two Claude sessions starting
+    together share one display and one Chrome."""
+    with open(os.path.join(display_dir(), "lock"), "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def wrong_setup(state, dest, args):
+    """Why the running Chrome cannot be reused, or None. Looks at its real
+    command line, not at what was recorded."""
+    if state["display"] != server_display():
+        return "it is not on the nested display"
+    have = set(proc_cmdline(state["chrome"]).replace("\0", " ").split())
+    want = {c for c in chrome_command(dest, args.size, args.port, [], args.cdp)[1:]
+            if not c.startswith("--window-")}
+    if missing := want - have:
+        return "it runs without " + ", ".join(sorted(missing))
+    if extra := {c for c in have if c.startswith(("--remote-debugging", "--enable-automation"))} - want:
+        return "it runs with " + ", ".join(sorted(extra))
+    return None
+
+
+def open_urls(dest, display, urls):
+    """Open tabs in the running Chrome of `dest`."""
+    env = {k: v for k, v in os.environ.items() if k != "WAYLAND_DISPLAY"}
+    env["DISPLAY"] = f":{display}"
+    with open(os.path.join(dest, "chrome.log"), "ab") as log:
+        subprocess.run(["google-chrome", f"--user-data-dir={dest}", "--profile-directory=Default",
+                        "--ozone-platform=x11", *urls], env=env, stdin=subprocess.DEVNULL,
+                       stdout=log, stderr=log, timeout=30, check=True)
+
+
 def cmd_start(args):
+    """Use the account's running nested Chrome, or start one."""
+    with start_lock():
+        start(args)
+
+
+def start(args):
     account = args.account or claude_account()
     dest = nested_dir(account)
     state = load_state(dest)
     if state and alive(state, "chrome"):
-        sys.exit(f"already running: DISPLAY=:{state['display']} CDP port {state['port'] or 'off'} ({dest})")
-    if state:
+        if args.refresh or args.fresh or args.profile:
+            sys.exit(f"error: the nested Chrome of {account} is running; `stop` it before making a new copy")
+        why = wrong_setup(state, dest, args)
+        if not why:
+            if args.urls:
+                open_urls(dest, state["display"], args.urls)
+            print(f"reusing: account={account} DISPLAY=:{state['display']} CDP={state['port'] or 'off'} dir={dest}", flush=True)
+            check_device(dest, state, timeout=args.timeout)
+            return
+        print(f"replacing the running Chrome: {why}")
+        stop_recorded(dest, state, BROWSER_KEYS)
+        if alive(state, "chrome"):
+            sys.exit("error: it did not stop; nothing was started")
+    elif state:
         print("cleaning up the previous run (Chrome had exited)")
         stop_recorded(dest, state, BROWSER_KEYS)
 
@@ -806,7 +865,7 @@ def cmd_start(args):
         save_state(dest, state)
     cdp = f"http://127.0.0.1:{state['port']}" if active else "off"
     print(f"running: account={account} DISPLAY=:{display} CDP={cdp} dir={dest}", flush=True)
-    check_device(dest, state)
+    check_device(dest, state, timeout=args.timeout)
 
 
 def cmd_status(args):
@@ -834,10 +893,11 @@ def cmd_status(args):
 def cmd_stop(args):
     account = args.account or claude_account()
     dest = nested_dir(account)
-    state = load_state(dest)
-    if not state:
-        sys.exit(f"not started ({dest})")
-    stop_recorded(dest, state, BROWSER_KEYS)
+    with start_lock():
+        state = load_state(dest)
+        if not state:
+            sys.exit(f"not started ({dest})")
+        stop_recorded(dest, state, BROWSER_KEYS)
     print("stopped Chrome; the nested display stays open (close it with `stop-display`)")
 
 
@@ -905,6 +965,7 @@ def main():
     s.add_argument("--size", default="1500x950")
     s.add_argument("--cdp", action="store_true", help="remote debugging for cdp_eval.py on a free port `start` prints (no password; sites see an automated browser)")
     s.add_argument("--port", type=int, help="like --cdp, on this port")
+    s.add_argument("--timeout", type=float, default=90, help="seconds to wait for the extension to connect")
     s.add_argument("urls", nargs="*")
     s.set_defaults(fn=cmd_start)
     k = sub.add_parser("check")

@@ -15,6 +15,14 @@ their real profile or Chrome sync.
 `nested_chrome.py` (next to this file) does all of it. Read its `--help`
 before improvising: each flag and exclusion fixes a real failure.
 
+Two independent parts:
+
+- **The nested display**: one Xephyr, started if missing, then left running.
+- **The Chromes in it**: one per account. `start` reuses the running one if
+  its setup is right, replaces it if not (same profile, logins stay, open
+  tabs go), and otherwise starts one. Always call `start`; it is safe to
+  repeat. Leave Chrome running when done: other sessions may be using it.
+
 ## Quick reference
 
 ```bash

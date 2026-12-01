@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 sys.dont_write_bytecode = True
@@ -190,7 +191,7 @@ class InstallExtension(Base):
             self.addCleanup(setattr, nc, name, getattr(nc, name))
             setattr(nc, name, fake)
         class Args:
-            account, profile, fresh, refresh, size, cdp, port = ME, None, False, False, "10x10", False, None
+            account, profile, fresh, refresh, size, cdp, port, timeout = ME, None, False, False, "10x10", False, None, 1
         with self.assertRaises(InterruptedError):
             nc.cmd_start(Args)
         self.assertEqual(self.result()["disable_reasons"], [])
@@ -241,7 +242,7 @@ class CleanStart(Base):
             self.addCleanup(setattr, nc, name, getattr(nc, name))
             setattr(nc, name, fake)
         class Args:
-            account, profile, fresh, refresh, size, cdp, port = ME, None, False, False, "10x10", False, None
+            account, profile, fresh, refresh, size, cdp, port, timeout = ME, None, False, False, "10x10", False, None, 1
         with self.assertRaises(InterruptedError), contextlib.redirect_stderr(io.StringIO()):
             nc.cmd_start(Args)
         self.assertEqual([s for s in os.listdir(d) if s.startswith("Sessions")], [])
@@ -353,6 +354,11 @@ class Validate(Base):
         self.find(b)
         self.assertEqual(b.tabs["new"], [5])
 
+    def test_known_device_tried_first_so_later_browsers_are_left_alone(self):
+        b = self.browsers(dev("known", 2), dev("later", 3), later=self.other)
+        self.assertEqual(nc.find_device(b, [], self.dest, first="known", timeout=0.2, poll=0.05, tab_timeout=0.3), "known")
+        self.assertNotIn("later", b.tabs)
+
     def test_previous_selection_restored(self):
         b = self.browsers(dev("old", 1, use=True), dev("new", 2))
         self.find(b)
@@ -360,6 +366,103 @@ class Validate(Base):
 
     def test_wrong_candidate_then_right_one(self):
         self.assertEqual(self.find(self.browsers(dev("right", 2), dev("wrong", 3), wrong=self.other)), "right")
+
+
+class Reuse(Base):
+    def setUp(self):
+        super().setUp()
+        self.dest = os.path.join(self.root, "nested")
+        os.makedirs(os.path.join(self.dest, "Default"))
+        self.opened, self.checked, self.spawned, self.procs = [], [], [], {}
+        def launched(*a, **k):
+            self.spawned.append(a)
+            raise InterruptedError
+        for name, fake in (("nested_dir", lambda a: self.dest), ("display_dir", lambda: self.root),
+                           ("spawn", launched), ("open_urls", lambda *a: self.opened.append(a[-1])),
+                           ("check_device", lambda d, s, **k: self.checked.append(s)),
+                           ("server_display", lambda: 77)):
+            self.addCleanup(setattr, nc, name, getattr(nc, name))
+            setattr(nc, name, fake)
+
+    def running(self, cdp=False, drop=None, extra=(), display=77):
+        cmd = [c for c in nc.chrome_command(self.dest, "10x10", None, [], cdp) if c != drop] + list(extra)
+        p = subprocess.Popen(["sh", "-c", "while :; do sleep 60; done", *cmd], start_new_session=True)
+        self.addCleanup(p.wait)
+        self.addCleanup(lambda: os.killpg(p.pid, 9) if p.poll() is None else None)
+        state = {"account": ME, "display": display, "port": None, "ws_path": None, "cdp": cdp,
+                 "boot_id": nc.boot_id(), "starts": {}, "device": "known"}
+        nc.record(self.dest, state, "chrome", p.pid)
+        # Reap on exit, as init would: a zombie must not look alive.
+        threading.Thread(target=p.wait, daemon=True).start()
+        return p
+
+    def start(self, **kw):
+        class Args:
+            account, profile, fresh, refresh, size = ME, None, False, False, "10x10"
+            cdp, port, urls, timeout = False, None, ["https://a.example/"], 1
+        for k, v in kw.items():
+            setattr(Args, k, v)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            nc.cmd_start(Args)
+
+    def replaced(self, p, **kw):
+        with self.assertRaises(InterruptedError):
+            self.start(**kw)
+        self.assertIsNotNone(p.poll())
+
+    def test_right_chrome_is_reused_validated_and_given_the_urls(self):
+        p = self.running()
+        self.start()
+        self.assertIsNone(p.poll())
+        self.assertEqual((self.spawned, self.opened, len(self.checked)), ([], [["https://a.example/"]], 1))
+
+    def test_reuse_without_urls_opens_nothing(self):
+        self.running()
+        self.start(urls=[])
+        self.assertEqual(self.opened, [])
+
+    def test_reuse_keeps_its_session_files(self):
+        self.running()
+        os.makedirs(os.path.join(self.dest, "Default", "Sessions"))
+        self.start()
+        self.assertTrue(os.path.isdir(os.path.join(self.dest, "Default", "Sessions")))
+
+    def test_missing_flag_is_replaced(self):
+        self.replaced(self.running(drop="--disable-sync"))
+
+    def test_cdp_on_when_not_wanted_is_replaced(self):
+        self.replaced(self.running(cdp=True))
+
+    def test_cdp_off_when_wanted_is_replaced(self):
+        self.replaced(self.running(), cdp=True)
+
+    def test_cdp_wanted_and_on_is_reused(self):
+        p = self.running(cdp=True)
+        self.start(cdp=True)
+        self.assertIsNone(p.poll())
+
+    def test_automation_flag_is_replaced(self):
+        self.replaced(self.running(extra=["--enable-automation"]))
+
+    def test_on_another_display_is_replaced(self):
+        self.replaced(self.running(display=78))
+
+    def test_new_copy_never_made_under_a_running_chrome(self):
+        for kw in ({"refresh": True}, {"fresh": True}, {"profile": "Profile 2"}):
+            p = self.running()
+            with self.assertRaises(SystemExit):
+                self.start(**kw)
+            self.assertIsNone(p.poll())
+
+    def test_second_start_waits_for_the_first(self):
+        with nc.start_lock():
+            t = threading.Thread(target=self.start)
+            self.running()
+            t.start()
+            t.join(0.5)
+            self.assertTrue(t.is_alive())
+        t.join(5)
+        self.assertEqual(len(self.checked), 1)
 
 
 class Server(Base):
