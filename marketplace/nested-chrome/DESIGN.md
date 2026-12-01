@@ -37,6 +37,11 @@ cookies: Chrome drops those unless set to continue where it left off. No tabs
 come back, as the saved tabs are deleted before every start. Autofill of
 addresses and cards, translation and search suggestions are off.
 
+`--hosts A,B` limits it to those hosts, their subdomains and what the Claude
+extension needs; all else goes to a proxy that does not exist and fails with
+`ERR_PROXY_CONNECTION_FAILED`. `status` shows the list. These settings change
+only while the Chrome is stopped, and a Chrome running without them is refused.
+
 `adopt DIR --purpose NAME [--device ID]` turns an existing dedicated
 user-data-dir into a single-purpose profile by moving it (its Chrome must be
 closed), so its logins and deviceId stay as they are.
@@ -155,7 +160,8 @@ Those checks belong in `start`.
   on unload is lost then.
 - The logout guard is tested by stopping its units together, not by a real logout.
 - A page that asks "Leave site?" delays the close until it is killed after 10 s.
-- Nothing yet keeps a single-purpose profile to its own sites.
+- The host limit does not cover WebRTC (UDP) and cannot tell pages of an allowed
+  host apart. claude.ai and the extension's other hosts are always allowed.
 
 ## Playwright
 

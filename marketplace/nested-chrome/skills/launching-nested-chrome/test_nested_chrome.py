@@ -216,7 +216,7 @@ class InstallExtension(Base):
             setattr(nc, name, fake)
         class Args:
             account, profile, fresh, refresh, size, cdp, port, timeout = ME, None, False, False, "10x10", False, None, 1
-            purpose = None
+            purpose = home = color = hosts = None
         with self.assertRaises(InterruptedError):
             nc.cmd_start(Args)
         self.assertEqual(self.result()["disable_reasons"], [])
@@ -268,7 +268,7 @@ class CleanStart(Base):
             setattr(nc, name, fake)
         class Args:
             account, profile, fresh, refresh, size, cdp, port, timeout = ME, None, False, False, "10x10", False, None, 1
-            purpose = None
+            purpose = home = color = hosts = None
         with self.assertRaises(InterruptedError), contextlib.redirect_stderr(io.StringIO()):
             nc.cmd_start(Args)
         self.assertEqual([s for s in os.listdir(d) if s.startswith("Sessions")], [])
@@ -506,13 +506,36 @@ class PurposeProfile(Base):
         self.assertNotIn("credentials_enable_service", p)
 
     def test_settings_survive_and_are_checked(self):
-        class A: home, color = "https://discord.com/channels/@me", "#5865f2"
+        class A: home, color, hosts = "https://discord.com/channels/@me", "#5865f2", None
         self.assertEqual(nc.purpose_settings(A), {"home": A.home, "color": "5865f2"})
         for home, color in (("file:///etc/passwd", None), ("javascript:1", None), ("--flag", None), (None, "blue"), (None, "12345")):
-            class B: pass
+            class B: hosts = None
             B.home, B.color = home, color
             with self.assertRaises(SystemExit):
                 nc.purpose_settings(B)
+
+    def test_limited_to_its_hosts(self):
+        self.assertEqual([c for c in nc.chrome_command(self.dest, "1x1", None) if "proxy" in c], [])
+        nc.set_meta(self.dest, purpose="d", hosts=["discord.com"])
+        cmd = nc.chrome_command(self.dest, "1x1", None)
+        self.assertIn("--proxy-server=socks5://127.0.0.1:9", cmd)
+        allowed = next(c for c in cmd if "bypass" in c).split("=", 1)[1].split(";")
+        for h in ("<-loopback>", "discord.com", "*.discord.com", "claude.ai", "*.anthropic.com", "*.claudeusercontent.com"):
+            self.assertIn(h, allowed)
+        self.assertNotIn("*.google.com", allowed)
+
+    def test_hosts_are_checked(self):
+        class A: home, color, hosts = None, None, "Discord.com,discord.gg"
+        self.assertEqual(nc.purpose_settings(A), {"hosts": ["discord.com", "discord.gg"]})
+        for bad in ("*", "com", "a b.com", "x.com;*", "https://x.com", "1.2.3.4", "localhost", ",", "x.com\n*"):
+            A.hosts = bad
+            with self.assertRaises(SystemExit, msg=bad):
+                nc.purpose_settings(A)
+
+    def test_home_must_be_allowed(self):
+        class A: home, color, hosts = "https://example.org/", None, "discord.com"
+        with self.assertRaises(SystemExit):
+            nc.purpose_settings(A)
 
     def test_home_is_opened_on_launch_only_if_set(self):
         self.assertEqual(nc.home_args(self.dest), [])
@@ -692,8 +715,8 @@ class Slots(Base):
     def start(self, fails=False, **kw):
         class Args:
             account, profile, fresh, refresh, size = ME, None, False, False, "10x10"
-            purpose = None
-            cdp, port, timeout, purpose = False, None, 1, None
+            purpose = home = color = hosts = None
+            cdp, port, timeout, purpose, home, color, hosts = False, None, 1, None, None, None, None
         for k, v in kw.items():
             setattr(Args, k, v)
         out = io.StringIO()
@@ -953,6 +976,31 @@ class Slots(Base):
             self.assertIn("purpose", str(self.start(fails=True, purpose="discord", **kw)[0]), kw)
         self.assertEqual(self.launched, [])
 
+    def test_chrome_running_without_its_host_limit_is_refused(self):
+        self.purpose(ok="D")
+        nc.set_meta(os.path.join(self.root, self.PURPOSE), hosts=["discord.com"])
+        code, _ = self.start(fails=True, purpose="discord")
+        self.assertIn("proxy", str(code))
+        self.assertEqual(self.launched, [])
+
+    def test_settings_are_not_silently_ignored_while_it_runs(self):
+        self.purpose(ok="D")
+        for kw in ({"home": "https://discord.com/"}, {"color": "112233"}, {"hosts": "discord.com"}):
+            self.assertIn("running", str(self.start(fails=True, purpose="discord", **kw)[0]))
+
+    def test_settings_need_a_purpose(self):
+        self.assertIn("--purpose", str(self.start(fails=True, hosts="discord.com")[0]))
+        self.assertEqual(self.launched, [])
+
+    def test_status_shows_the_host_limit(self):
+        self.purpose(ok="D")
+        nc.set_meta(os.path.join(self.root, self.PURPOSE), hosts=["discord.com"])
+        out = io.StringIO()
+        class Args: account, instance = ME, None
+        with contextlib.redirect_stdout(out):
+            nc.cmd_status(Args)
+        self.assertIn("only discord.com", out.getvalue())
+
     def test_odd_purpose_names_refused(self):
         for name in ("../x", "A b", "", "-", "x" * 60):
             self.assertTrue(self.start(fails=True, purpose=name, fresh=True), name)
@@ -1024,7 +1072,7 @@ class Slots(Base):
 
     # Adopting an existing dedicated profile
     def adopt(self, src, device="D", name="discord"):
-        class Args: account, directory, purpose, home, color = ME, src, name, None, None
+        class Args: account, directory, purpose, home, color, hosts = ME, src, name, None, None, None
         Args.device = device
         with contextlib.redirect_stdout(io.StringIO()):
             nc.cmd_adopt(Args)
@@ -1279,7 +1327,7 @@ class Scrub(Base):
             setattr(nc, name, fake)
         class Args:
             account, profile, fresh, refresh, cdp, port = ME, None, False, False, False, None
-            purpose = None
+            purpose = home = color = hosts = None
         with self.assertRaises(SystemExit), contextlib.redirect_stdout(io.StringIO()):
             nc.cmd_start(Args)
         self.assertFalse(os.path.exists(dest) or os.path.exists(dest + ".partial"))

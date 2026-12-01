@@ -186,7 +186,32 @@ def purpose_settings(args):
         if not re.fullmatch(r"[0-9A-Fa-f]{6}", color):
             sys.exit(f"error: --color must be RRGGBB, not {args.color!r}")
         out["color"] = color
+    if args.hosts:
+        hosts = args.hosts.lower().split(",")
+        for h in hosts:
+            if not re.fullmatch(r"([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]", h):
+                sys.exit(f"error: --hosts takes names such as discord.com,discord.gg (subdomains included), not {h!r}")
+        home = re.match(r"https://([^/:?#]+)", args.home or "")
+        if home and not any(("." + home[1].lower()).endswith("." + h) for h in hosts + BASE_HOSTS):
+            sys.exit("error: --home is not on one of --hosts")
+        out["hosts"] = hosts
     return out
+
+
+# Allowed in every limited profile: the Claude extension, its login, updates.
+BASE_HOSTS = ["claude.ai", "claude.com", "anthropic.com", "claudeusercontent.com", "challenges.cloudflare.com",
+              "clients2.google.com", "clients2.googleusercontent.com", "update.googleapis.com", "gvt1.com"]
+
+
+def host_limit(dest):
+    """Only these hosts are reached directly; the rest goes to a proxy that
+    does not exist. Port 9 is privileged, so no program of the user's can
+    listen there. Covers IP addresses, and loopback too."""
+    hosts = meta(dest).get("hosts")
+    if not hosts:
+        return []
+    allowed = ["<-loopback>", *(x for h in hosts + BASE_HOSTS for x in (h, "*." + h))]
+    return ["--proxy-server=socks5://127.0.0.1:9", "--proxy-bypass-list=" + ";".join(allowed)]
 
 
 def home_args(dest):
@@ -822,6 +847,7 @@ def chrome_command(dest, size, port, cdp=False):
             "--ozone-platform=x11", "--disable-sync", "--allow-browser-signin=false",
             "--no-first-run", "--no-default-browser-check", "--hide-crash-restore-bubble", "--disable-default-apps",
             "--window-position=0,0", f"--window-size={w},{h}",
+            *host_limit(dest),
             # Off unless asked for: the port has no password, and port 0 makes
             # Chrome tell every site that it is automated (navigator.webdriver).
             *([f"--remote-debugging-port={port or 0}", "--remote-debugging-address=127.0.0.1"]
@@ -1016,8 +1042,14 @@ def repair(dest, state, account, args):
 def start(account, args):
     """Other sessions may be using any Chrome that runs: one with the wrong
     setup is left alone, one with the right setup is fixed, not replaced."""
+    settings = purpose_settings(args)
+    if settings and args.purpose is None:
+        sys.exit("error: --home, --color and --hosts are for single-purpose profiles (--purpose)")
     if args.purpose is not None:
         first = purpose_dir(args.purpose)
+        st = load_state(first)
+        if settings and st and alive(st, "chrome"):
+            sys.exit(f"error: {os.path.basename(first)} is running; its settings change only while it is stopped")
         if args.refresh or args.profile or args.cdp:
             sys.exit("error: a single-purpose profile is never a copy, refreshed or debugged")
         if not os.path.isdir(first) and not args.fresh:
@@ -1311,7 +1343,8 @@ def cmd_status(args):
         st = load_state(d) or {}
         up = bool(st) and alive(st, "chrome")
         print(f"{os.path.basename(d)} {'running pid ' + str(st['chrome']) if up else 'stopped'} "
-              f"deviceId={(up and st.get('device')) or '-'} cdp={st.get('port') or 'off'}")
+              f"deviceId={(up and st.get('device')) or '-'} cdp={st.get('port') or 'off'}"
+              + (f" only {','.join(meta(d)['hosts'])}" if meta(d).get("hosts") else ""))
 
 
 def cmd_stop(args):
@@ -1391,6 +1424,7 @@ def main():
     s.add_argument("--refresh", action="store_true", help="delete the copy (and logins made in it) and copy again")
     s.add_argument("--purpose", metavar="NAME", help="the single-purpose profile NAME instead of a general-purpose one (with --fresh: create it)")
     s.add_argument("--home", metavar="URL", help="with --purpose: page to open whenever this profile starts (remembered)")
+    s.add_argument("--hosts", metavar="A,B", help="with --purpose: reach only these hosts and what the Claude extension needs (remembered)")
     s.add_argument("--color", metavar="RRGGBB", help="with --purpose: theme colour of its window (remembered)")
     s.add_argument("--size", default="1500x950")
     s.add_argument("--cdp", action="store_true", help="remote debugging for cdp_eval.py on a free port `start` prints (no password; sites see an automated browser)")
@@ -1407,6 +1441,7 @@ def main():
     w.add_argument("directory")
     w.add_argument("--purpose", required=True)
     w.add_argument("--home", metavar="URL")
+    w.add_argument("--hosts", metavar="A,B")
     w.add_argument("--color", metavar="RRGGBB")
     k = sub.add_parser("close-chrome", help="(run by the logout guard)")
     k.add_argument("instance")

@@ -39,6 +39,8 @@ mcp__claude-in-chrome__ tools.
   `chrome-purpose-<name>`. If the task is about what one is named after, use it
   and never a general one; use it for nothing else. A task that needs both runs
   `start` again, with or without `--purpose`, and selects the ID it prints.
+- `ERR_PROXY_CONNECTION_FAILED` there means that the site is outside the profile's
+  hosts: use the general one for it, or ask the user to add it.
 - Create a single-purpose profile (`--purpose <name> --fresh`) only when the user
   asks for one. Never `stop` one unasked: its logins exist nowhere else.
 
