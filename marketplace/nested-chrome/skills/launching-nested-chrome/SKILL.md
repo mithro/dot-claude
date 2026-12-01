@@ -1,6 +1,6 @@
 ---
 name: launching-nested-chrome
-description: Use when an agent needs its own Chrome to drive a website (CDP or the Claude in Chrome extension) on a Linux desktop without disturbing the user's Chrome, using the Chrome profile of the Claude account Claude Code is logged into - e.g. portals needing the user's login, sites where the user must sign in or paste a password, or when remote debugging is refused on the default profile.
+description: Use when an agent needs its own Chrome to drive a website (with the Claude in Chrome extension or X input and screenshots) on a Linux desktop without disturbing the user's Chrome, using the Chrome profile of the Claude account Claude Code is logged into - e.g. portals needing the user's login, sites where the user must sign in or paste a password, or when remote debugging is refused on the default profile.
 ---
 
 # Launching a nested Chrome
@@ -20,10 +20,9 @@ before improvising: each flag and exclusion fixes a real failure.
 ```bash
 S=<this skill dir>/nested_chrome.py
 uv run python -I $S profiles              # * marks the profile to copy
-uv run python -I $S start https://site/   # prints DISPLAY and CDP port
+uv run python -I $S start https://site/   # prints DISPLAY
 uv run python -I $S status
 uv run python -I $S stop
-uv run <this skill dir>/cdp_eval.py --port <port> --url site 'document.title'
 DISPLAY=:<n> import -window root -resize 60% shot.png   # look at it
 ```
 
@@ -68,14 +67,18 @@ DISPLAY=:<n> import -window root -resize 60% shot.png   # look at it
 
 ## Driving it
 
-- **CDP** (`cdp_eval.py`, port 127.0.0.1 only): `fetch()` from the page
-  carries its cookies, so read the site's JSON endpoints instead of scraping.
-  Use real input (`Input.dispatchMouseEvent`) for widgets that ignore
-  scripted `.click()`.
 - **Claude in Chrome**: two browsers now run the extension. Call
   `list_connected_browsers` then `select_browser` for the nested one.
-- No window manager runs in Xephyr: `xdotool windowactivate` fails; use
-  `xdotool mousemove X Y click 1` (DISPLAY=:<n>).
+- **X input and screenshots** for what the extension cannot do:
+  `DISPLAY=:<n> import -window root shot.png`, then `DISPLAY=:<n> xdotool
+  mousemove X Y click 1` / `type` / `key`. Always set DISPLAY to the nested
+  display, or the events go to the user's own desktop. No window manager
+  runs in Xephyr, so `xdotool windowactivate` fails: click instead.
+- **The user** ticks CAPTCHAs and types passwords in the nested window.
+  Never do either with the tools above.
+- **CDP** is off. `start --cdp` turns it on for `cdp_eval.py --port <port>
+  --url site 'document.title'`; ask the user first. The port has no password,
+  and sites then see `navigator.webdriver = true`.
 
 ## Common mistakes
 
@@ -87,7 +90,7 @@ DISPLAY=:<n> import -window root -resize 60% shot.png   # look at it
 - **Forgetting what the bridge exposes.** It carries text only, both ways:
   a password the user copies sits in the nested clipboard where the agent
   can read it, and a copy inside the nested window replaces the user's
-  clipboard. The CDP port has no authentication from other local processes.
+  clipboard. With `--cdp`, any local process can control the browser.
 - **Logins missing after the first copy.** The profile is copied while the
   real Chrome may be writing it (`start` warns when it is running). If the
   nested browser comes up logged out, close the real Chrome and run

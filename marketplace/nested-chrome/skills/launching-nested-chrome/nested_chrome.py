@@ -16,7 +16,7 @@ bridge lets the user copy on the desktop and paste in the nested browser
     nested_chrome.py clipbridge HOST NESTED internal: the clipboard bridge
 
 Linux/X11 only (works on a Wayland desktop through XWayland). Needs Xephyr,
-xclip and google-chrome.
+xclip, xdotool and google-chrome.
 """
 
 import argparse
@@ -460,14 +460,23 @@ def cmd_profiles(args):
           "\nNo *? Pass --profile DIR, or use --fresh.")
 
 
-def chrome_command(dest, size, port, urls):
+def chrome_command(dest, size, port, urls, cdp=False):
     w, h = size.split("x")
     return ["google-chrome", f"--user-data-dir={dest}", "--profile-directory=Default",
             "--ozone-platform=x11", "--disable-sync", "--allow-browser-signin=false",
             "--no-first-run", "--no-default-browser-check", "--hide-crash-restore-bubble", "--disable-default-apps",
             "--window-position=0,0", f"--window-size={w},{h}",
-            f"--remote-debugging-port={port or 0}",
-            "--remote-debugging-address=127.0.0.1", *urls]
+            # Off unless asked for: the port has no password, and port 0 makes
+            # Chrome tell every site that it is automated (navigator.webdriver).
+            *([f"--remote-debugging-port={port or 0}", "--remote-debugging-address=127.0.0.1"]
+              if cdp or port else []), *urls]
+
+
+def window_up(display):
+    """Whether Chrome has a visible window on the nested display."""
+    return subprocess.run(["xdotool", "search", "--onlyvisible", "--class", "google-chrome"],
+                          env={**os.environ, "DISPLAY": f":{display}"},
+                          capture_output=True).returncode == 0
 
 
 def cmd_start(args):
@@ -475,7 +484,7 @@ def cmd_start(args):
     dest = nested_dir(account)
     state = load_state(dest)
     if state and alive(state, "chrome"):
-        sys.exit(f"already running: DISPLAY=:{state['display']} CDP port {state['port']} ({dest})")
+        sys.exit(f"already running: DISPLAY=:{state['display']} CDP port {state['port'] or 'off'} ({dest})")
     if state:
         # Chrome is gone (closed or crashed) but its Xephyr and clipboard
         # bridge may live on. Starting again without stopping them would
@@ -518,7 +527,7 @@ def cmd_start(args):
 
     display = free_display()
     host = os.environ.get("DISPLAY", ":0")
-    state = {"account": account, "display": display, "port": None, "ws_path": None,
+    state = {"account": account, "display": display, "port": None, "ws_path": None, "cdp": bool(args.cdp or args.port),
              "boot_id": boot_id(), "starts": {}}
 
     def record(key, pid):
@@ -550,20 +559,30 @@ def cmd_start(args):
     active_port_file = os.path.join(dest, "DevToolsActivePort")
     if os.path.exists(active_port_file):
         os.remove(active_port_file)  # left by the previous run
-    record("chrome", spawn(chrome_command(dest, args.size, args.port, args.urls),
+    record("chrome", spawn(chrome_command(dest, args.size, args.port, args.urls, args.cdp),
                            env=env, log=os.path.join(dest, "chrome.log")))
+    active = None
     for _ in range(60):
+        time.sleep(0.5)
+        if not alive(state, "chrome"):
+            stop_recorded(dest, state)
+            sys.exit(f"error: Chrome exited; see {dest}/chrome.log")
+        if not window_up(display):
+            continue
+        if not state["cdp"]:
+            break
         active = devtools_active_port(dest)
         if active and cdp_up(*active):
             break
-        time.sleep(0.5)
     else:
-        sys.exit("error: Chrome did not open its CDP port"
+        sys.exit("error: Chrome did not open its window" + (" and CDP port" if state["cdp"] else "")
                  + (f" (is port {args.port} already in use?)" if args.port else "")
                  + f"; see {dest}/chrome.log, then run `stop`")
-    state["port"], state["ws_path"] = active
-    save_state(dest, state)
-    print(f"running: account={account} DISPLAY=:{display} CDP=http://127.0.0.1:{state['port']} dir={dest}")
+    if active:
+        state["port"], state["ws_path"] = active
+        save_state(dest, state)
+    cdp = f"http://127.0.0.1:{state['port']}" if active else "off"
+    print(f"running: account={account} DISPLAY=:{display} CDP={cdp} dir={dest}")
 
 
 def cmd_status(args):
@@ -576,6 +595,9 @@ def cmd_status(args):
         pid = state.get(k)
         print(f"{k:<10} pid {pid if pid else '-':<8} {'running' if alive(state, k) else 'stopped'}")
     port = state.get("port")
+    if state.get("cdp") is False:
+        print(f"display    :{state['display']}\ncdp        off")
+        return
     if "ws_path" in state:
         v = alive(state, "chrome") and port and cdp_up(port, state["ws_path"])
     else:  # state from a version that could not tell whose port it was
@@ -646,7 +668,8 @@ def main():
     s.add_argument("--fresh", action="store_true", help="empty profile with the Claude extension; sign it in in the nested window")
     s.add_argument("--refresh", action="store_true", help="delete the copy (and logins made in it) and copy again")
     s.add_argument("--size", default="1500x950")
-    s.add_argument("--port", type=int, help="fixed CDP port (default: a free port Chrome picks; `start` prints it)")
+    s.add_argument("--cdp", action="store_true", help="remote debugging for cdp_eval.py on a free port `start` prints (no password; sites see an automated browser)")
+    s.add_argument("--port", type=int, help="like --cdp, on this port")
     s.add_argument("urls", nargs="*")
     s.set_defaults(fn=cmd_start)
     sub.add_parser("status").set_defaults(fn=cmd_status)

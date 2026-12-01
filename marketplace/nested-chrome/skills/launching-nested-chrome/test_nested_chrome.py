@@ -188,7 +188,7 @@ class InstallExtension(Base):
             self.addCleanup(setattr, nc, name, getattr(nc, name))
             setattr(nc, name, fake)
         class Args:
-            account, profile, fresh, refresh, size = ME, None, False, False, "10x10"
+            account, profile, fresh, refresh, size, cdp, port = ME, None, False, False, "10x10", False, None
         with self.assertRaises(InterruptedError):
             nc.cmd_start(Args)
         self.assertEqual(self.result()["disable_reasons"], [])
@@ -239,7 +239,7 @@ class CleanStart(Base):
             self.addCleanup(setattr, nc, name, getattr(nc, name))
             setattr(nc, name, fake)
         class Args:
-            account, profile, fresh, refresh, size = ME, None, False, False, "10x10"
+            account, profile, fresh, refresh, size, cdp, port = ME, None, False, False, "10x10", False, None
         with self.assertRaises(InterruptedError), contextlib.redirect_stderr(io.StringIO()):
             nc.cmd_start(Args)
         self.assertEqual([s for s in os.listdir(d) if s.startswith("Sessions")], [])
@@ -250,6 +250,31 @@ class CleanStart(Base):
         cmd = nc.chrome_command("/d", "10x10", None, [])
         for f in ("--hide-crash-restore-bubble", "--disable-default-apps"):
             self.assertIn(f, cmd)
+
+
+class Cdp(Base):
+    def flags(self, *args):
+        return [f for f in nc.chrome_command("/d", "10x10", *args) if "remote-debugging" in f or "automation" in f]
+
+    def test_off_by_default(self):
+        self.assertEqual(self.flags(None, []), [])
+
+    def test_opt_in(self):
+        self.assertIn("--remote-debugging-port=0", self.flags(None, [], True))
+
+    def test_fixed_port_opts_in(self):
+        self.assertIn("--remote-debugging-port=1234", self.flags(1234, []))
+
+    def test_running_without_cdp_is_reported_as_off(self):
+        out = io.StringIO()
+        state = {"display": 9, "port": None, "ws_path": None, "cdp": False}
+        self.addCleanup(setattr, nc, "load_state", nc.load_state)
+        nc.load_state = lambda d: state
+        class Args:
+            account = ME
+        with contextlib.redirect_stdout(out):
+            nc.cmd_status(Args)
+        self.assertRegex(out.getvalue(), r"(?m)^cdp +off$")
 
 
 class Harden(Base):
@@ -356,7 +381,7 @@ class Scrub(Base):
 
     def test_launch_flags_disable_sync_and_signin(self):
         cmd = nc.chrome_command("/d", "10x10", None, ["u"])
-        for flag in ("--disable-sync", "--allow-browser-signin=false", "--remote-debugging-port=0"):
+        for flag in ("--disable-sync", "--allow-browser-signin=false"):
             self.assertIn(flag, cmd)
         self.assertEqual(cmd[-1], "u")
 
