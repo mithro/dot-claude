@@ -43,10 +43,15 @@ DISPLAY=:<n> import -window root -resize 60% shot.png   # look at it
   profile, even if it is missing or turned off in the source profile. A
   missing one is taken from another local profile, code only, so its Claude
   login is not: the user signs in to it in the nested window.
+- Of the source profile's other extensions only the whitelist
+  (`KEEP_EXTENSIONS`: Tampermonkey, uBlock Origin Lite) is kept; to keep
+  another, add its ID there.
+- Every start opens only the URLs given: no pinned or previous tabs, even
+  after a crash. The user ticks CAPTCHAs and logs in in the nested window.
 - No match? Use `start --fresh` (empty profile). The user signs in there.
   Never fall back to a profile of another account.
 - The copy carries everything else in that profile: website logins, saved
-  passwords, history, extensions. Say so to the user before copying.
+  passwords and history. Say so to the user before copying.
 
 ## Rules
 

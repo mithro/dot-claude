@@ -34,6 +34,13 @@ import urllib.request
 CHROME_DIR = os.path.expanduser("~/.config/google-chrome")
 CLAUDE_EXT = "fcoeoabgfenejglbffodgkkbkcdhcgfn"  # Claude in Chrome
 NATIVE_HOST = "com.anthropic.claude_code_browser_extension.json"
+# Extensions a copy keeps; all others go, with their stored data.
+KEEP_EXTENSIONS = {
+    CLAUDE_EXT,
+    "dhdgffkkebhmkfjojejmpbldmpobfkfo",  # Tampermonkey
+    "ddkjiahejlhfcafbddmgiahcphecmpfh",  # uBlock Origin Lite
+}
+COMPONENT_LOCATIONS = {5, 10}  # parts of Chrome itself, e.g. the PDF viewer
 DISABLED_BY_USER = 1  # Chrome's disable reason for the switch in chrome://extensions
 # What registers an installed extension; the rest is runtime state.
 EXT_REGISTRATION = {"active_permissions", "creation_flags", "cws-info", "first_install_time", "from_webstore",
@@ -242,6 +249,33 @@ def harden_prefs(build, dest):
     json.dump(prefs, open(path, "w"))
 
 
+def prune_extensions(build):
+    """Remove every extension that is neither whitelisted nor part of Chrome."""
+    d = os.path.join(build, "Default")
+    prefs = read_prefs(d)
+    settings = prefs.get("extensions", {}).get("settings", {})
+    keep = {i for i, e in settings.items() if i in KEEP_EXTENSIONS or e.get("location") in COMPONENT_LOCATIONS}
+    macs = prefs.get("protection", {}).get("macs", {}).get("extensions", {})
+    for node in (settings, macs.get("settings"), macs.get("settings_encrypted_hash")):
+        for i in [i for i in node if i not in keep] if isinstance(node, dict) else ():
+            del node[i]
+    for sub in ("Extensions", "Local Extension Settings", "Managed Extension Settings", "IndexedDB"):
+        path = os.path.join(d, sub)
+        for name in os.listdir(path) if os.path.isdir(path) else ():
+            m = re.fullmatch(r"(?:chrome-extension_)?([a-z]{32})(?:_.*)?", name)
+            if m and m.group(1) not in keep:
+                shutil.rmtree(os.path.join(path, name))
+    with open(os.path.join(d, "Preferences"), "w") as f:
+        json.dump(prefs, f)
+
+
+def drop_session(dest):
+    """Forget the tabs of the previous run, so that none reopen even if
+    Chrome crashed. harden_prefs clears the crash flag and pinned tabs."""
+    for s in ("Sessions", "Sessions_Encrypted"):
+        shutil.rmtree(os.path.join(dest, "Default", s), ignore_errors=True)
+
+
 def ext_donor():
     """(extension dir, its registration) of the Claude extension in a local profile."""
     if not os.path.exists(os.path.join(CHROME_DIR, "Local State")):
@@ -430,7 +464,7 @@ def chrome_command(dest, size, port, urls):
     w, h = size.split("x")
     return ["google-chrome", f"--user-data-dir={dest}", "--profile-directory=Default",
             "--ozone-platform=x11", "--disable-sync", "--allow-browser-signin=false",
-            "--no-first-run", "--no-default-browser-check",
+            "--no-first-run", "--no-default-browser-check", "--hide-crash-restore-bubble", "--disable-default-apps",
             "--window-position=0,0", f"--window-size={w},{h}",
             f"--remote-debugging-port={port or 0}",
             "--remote-debugging-address=127.0.0.1", *urls]
@@ -471,12 +505,15 @@ def cmd_start(args):
                 print(f"copying profile {p['dir']!r} ({p['name']}) -> {dest}")
                 copy_profile(os.path.join(CHROME_DIR, p["dir"]), tmp)
                 scrub_identity(tmp)
+                prune_extensions(tmp)
             harden_prefs(tmp, dest)
             install_native_host(tmp)
             os.rename(tmp, dest)
         except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)  # it may still hold sign-in tokens
             raise
+    drop_session(dest)
+    harden_prefs(dest, dest)
     ensure_claude_ext(dest)
 
     display = free_display()

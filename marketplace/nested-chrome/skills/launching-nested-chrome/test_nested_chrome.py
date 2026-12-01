@@ -198,6 +198,60 @@ class InstallExtension(Base):
         self.assertIn("Web Store", self.ensure())
 
 
+class Whitelist(Base):
+    def test_only_whitelisted_and_component_extensions_kept(self):
+        d = os.path.join(self.root, "Default")
+        other, comp, dead, loose = "o" * 32, "c" * 32, "d" * 32, "l" * 32
+        keep = {nc.CLAUDE_EXT, "dhdgffkkebhmkfjojejmpbldmpobfkfo", "ddkjiahejlhfcafbddmgiahcphecmpfh"}
+        settings = {i: {"location": 1} for i in keep | {other}}
+        settings.update({comp: {"location": 5}, dead: {}, "u" * 32: {"location": 4}, "e" * 32: {"location": 6}})
+        for i in keep | {other, comp, loose}:
+            for sub in ("Extensions", "Local Extension Settings", "Managed Extension Settings"):
+                os.makedirs(os.path.join(d, sub, i))
+            os.makedirs(os.path.join(d, "IndexedDB", f"chrome-extension_{i}_0.indexeddb.leveldb"))
+        os.makedirs(os.path.join(d, "Extensions", "Temp"))
+        os.makedirs(os.path.join(d, "IndexedDB", "https_site_0.indexeddb.leveldb"))
+        write_json(os.path.join(d, "Preferences"), {"extensions": {"settings": settings},
+                   "protection": {"macs": {"extensions": {"settings": {i: "m" for i in settings}}}}})
+        nc.prune_extensions(self.root)
+        prefs = json.load(open(os.path.join(d, "Preferences")))
+        want = keep | {comp}
+        self.assertEqual(set(prefs["extensions"]["settings"]), want)
+        self.assertEqual(set(prefs["protection"]["macs"]["extensions"]["settings"]), want)
+        for sub in ("Local Extension Settings", "Managed Extension Settings"):
+            self.assertEqual(set(os.listdir(os.path.join(d, sub))), want)
+        self.assertEqual(set(os.listdir(os.path.join(d, "Extensions"))) - {"Temp"}, want)
+        self.assertEqual(set(os.listdir(os.path.join(d, "IndexedDB"))),
+                         {f"chrome-extension_{i}_0.indexeddb.leveldb" for i in want}
+                         | {"https_site_0.indexeddb.leveldb"})
+
+
+class CleanStart(Base):
+    def test_every_start_drops_tabs_and_crash_state(self):
+        d = os.path.join(self.root, "nested", "Default")
+        for s in ("Sessions", "Sessions_Encrypted"):
+            os.makedirs(os.path.join(d, s))
+            open(os.path.join(d, s, "Tabs_1"), "w").write("x")
+        write_json(os.path.join(d, "Preferences"), {"profile": {"exit_type": "Crashed"}, "pinned_tabs": [{"url": "x"}]})
+        def launched(*a, **k):
+            raise InterruptedError
+        for name, fake in (("nested_dir", lambda a: os.path.dirname(d)), ("spawn", launched)):
+            self.addCleanup(setattr, nc, name, getattr(nc, name))
+            setattr(nc, name, fake)
+        class Args:
+            account, profile, fresh, refresh, size = ME, None, False, False, "10x10"
+        with self.assertRaises(InterruptedError), contextlib.redirect_stderr(io.StringIO()):
+            nc.cmd_start(Args)
+        self.assertEqual([s for s in os.listdir(d) if s.startswith("Sessions")], [])
+        prefs = json.load(open(os.path.join(d, "Preferences")))
+        self.assertEqual((prefs["profile"]["exit_type"], prefs["pinned_tabs"]), ("Normal", []))
+
+    def test_flags(self):
+        cmd = nc.chrome_command("/d", "10x10", None, [])
+        for f in ("--hide-crash-restore-bubble", "--disable-default-apps"):
+            self.assertIn(f, cmd)
+
+
 class Harden(Base):
     def test_no_restore_bubble_from_the_running_source_profile(self):
         os.makedirs(os.path.join(self.root, "Default"))
