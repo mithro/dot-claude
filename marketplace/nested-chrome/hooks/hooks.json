@@ -11,6 +11,17 @@
             "onFailure": "block"
           }
         ]
+      },
+      {
+        "matcher": "mcp__.*[Pp]laywright.*__browser_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/guard_playwright.py",
+            "timeout": 30,
+            "onFailure": "block"
+          }
+        ]
       }
     ],
     "PostToolUse": [
