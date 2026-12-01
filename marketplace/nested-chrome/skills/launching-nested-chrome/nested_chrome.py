@@ -12,7 +12,9 @@ bridge lets the user copy on the desktop and paste in the nested browser
     nested_chrome.py profiles               list profiles, mark the match
     nested_chrome.py start [URL ...]        copy profile if needed, launch
     nested_chrome.py status                 show what is running
-    nested_chrome.py stop                   stop Chrome, bridge and Xephyr
+    nested_chrome.py check                  prove the extension works, print its deviceId
+    nested_chrome.py stop                   stop Chrome, leave the nested display open
+    nested_chrome.py stop-display           close the nested display
     nested_chrome.py clipbridge HOST NESTED internal: the clipboard bridge
 
 Linux/X11 only (works on a Wayland desktop through XWayland). Needs Xephyr,
@@ -20,12 +22,15 @@ xclip, xdotool and google-chrome.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import sqlite3
+import struct
 import subprocess
 import sys
 import time
@@ -394,11 +399,15 @@ def save_state(dest, state):
         json.dump(state, f)
 
 
-def stop_recorded(dest, state):
+BROWSER_KEYS = ("chrome",)
+SERVER_KEYS = ("clipbridge", "xephyr")
+
+
+def stop_recorded(dest, state, keys):
     """Stop what the state file recorded and remove it, whatever happens."""
     sdir = singleton_dir(dest)  # read before Chrome exits
     try:
-        for k in ("chrome", "clipbridge", "xephyr"):  # Chrome first so it saves its profile
+        for k in keys:
             if not alive(state, k):
                 continue
             try:
@@ -460,6 +469,180 @@ def cmd_profiles(args):
           "\nNo *? Pass --profile DIR, or use --fresh.")
 
 
+class McpError(Exception):
+    pass
+
+
+class NotConnected(Exception):
+    pass
+
+
+class Browsers:
+    """Claude Code's own browser MCP server. It holds the login; this script
+    never sees a token."""
+
+    def __init__(self):
+        self.n, self.buf = 0, b""
+        self.proc = subprocess.Popen(["claude", "--claude-in-chrome-mcp"], bufsize=0,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        try:
+            self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                    "clientInfo": {"name": "nested-chrome", "version": "1"}})
+            self.send({"method": "notifications/initialized"})
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        self.proc.terminate()
+        self.proc.wait()
+        self.proc.stdin.close()
+        self.proc.stdout.close()
+
+    def send(self, msg):
+        try:
+            self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", **msg}).encode() + b"\n")
+        except OSError as e:
+            raise McpError(f"browser MCP server: {e}")
+
+    def rpc(self, method, params, timeout=30):
+        self.n += 1
+        self.send({"id": self.n, "method": method, "params": params})
+        end = time.time() + timeout
+        while True:
+            line, sep, rest = self.buf.partition(b"\n")
+            if sep:
+                self.buf = rest
+                msg = json.loads(line)
+                if msg.get("id") != self.n or "method" in msg:
+                    continue
+                if "error" in msg:
+                    raise McpError(str(msg["error"]))
+                return msg["result"]
+            left = end - time.time()
+            if left <= 0 or not select.select([self.proc.stdout], [], [], left)[0]:
+                raise McpError(f"no answer from the browser MCP server to {method}")
+            data = os.read(self.proc.stdout.fileno(), 65536)
+            if not data:
+                raise McpError("the browser MCP server exited")
+            self.buf += data
+
+    def call(self, name, **args):
+        res = self.rpc("tools/call", {"name": name, "arguments": args})
+        text = next((c["text"] for c in res.get("content", []) if c["type"] == "text"), "")
+        if res.get("isError"):
+            raise McpError(text[:300])
+        return text
+
+
+def list_devices(browsers):
+    try:
+        return json.loads(browsers.call("list_connected_browsers"))
+    except ValueError:  # a sentence when none is connected
+        return []
+
+
+def session_has_tab(dest, tab):
+    """Whether this Chrome recorded the tab (its ID, as int32) in its session
+    files, which it writes every few seconds. start empties them first."""
+    for s in ("Sessions", "Sessions_Encrypted"):
+        d = os.path.join(dest, "Default", s)
+        for name in os.listdir(d) if os.path.isdir(d) else ():
+            with contextlib.suppress(FileNotFoundError), open(os.path.join(d, name), "rb") as f:
+                if struct.pack("<i", tab) in f.read():
+                    return True
+    return False
+
+
+def tab_ids(browsers, tool, **args):
+    return set(map(int, re.findall(r'"?tabId"?:? *(\d+)', browsers.call(tool, **args))))
+
+
+def probe_device(browsers, device, dest, tab_timeout):
+    """Raise NotConnected unless the extension drives the Chrome of `dest`:
+    the blank tab it opens must show up in that Chrome's session files. No
+    page is loaded, as that would ask the user for permission."""
+    browsers.call("select_browser", deviceId=device)
+    before = tab_ids(browsers, "tabs_context_mcp", createIfEmpty=False)
+    browsers.call("tabs_context_mcp", createIfEmpty=True)
+    mine = tab_ids(browsers, "tabs_context_mcp", createIfEmpty=False) - before
+    if not mine:  # a group was open already
+        browsers.call("tabs_create_mcp")
+        mine = tab_ids(browsers, "tabs_context_mcp", createIfEmpty=False) - before
+    if not mine:
+        raise NotConnected("could not open a tab")
+    tab = max(mine)
+    try:
+        end = time.time() + tab_timeout
+        while not session_has_tab(dest, tab):
+            if time.time() >= end:
+                raise NotConnected("the tab it opened is not in this Chrome")
+            time.sleep(0.2)
+    finally:
+        browsers.call("tabs_close_mcp", tabId=tab)
+
+
+def find_device(browsers, before, dest, timeout=90, poll=2, tab_timeout=20):
+    """deviceId of the Claude extension in the Chrome of `dest`, proven to work.
+
+    Only connections made since `before` ([deviceId, connectedAt] pairs from
+    before the launch) are tried, so the user's other browsers are left alone.
+    """
+    in_use = None
+    tried, end = {}, time.time() + timeout
+    while True:
+        devices = list_devices(browsers)
+        if not tried:
+            in_use = next((d["deviceId"] for d in devices if d.get("inUse")), None)
+        new = [d for d in devices if [d["deviceId"], d["connectedAt"]] not in before]
+        for d in sorted(new, key=lambda d: -d["connectedAt"]):
+            key = (d["deviceId"], d["connectedAt"])
+            if key in tried:
+                continue
+            try:
+                probe_device(browsers, d["deviceId"], dest, tab_timeout)
+                return d["deviceId"]
+            except (NotConnected, McpError) as e:
+                tried[key] = f"device {d['deviceId']}: {e}"
+            finally:
+                # The selection is shared with other Claude sessions.
+                if in_use and in_use != d["deviceId"]:
+                    with contextlib.suppress(McpError):
+                        browsers.call("select_browser", deviceId=in_use)
+        if time.time() >= end:
+            break
+        time.sleep(poll)
+    raise NotConnected("; ".join(tried.values()) or "the extension did not connect to Claude Code")
+
+
+def check_device(dest, state, **kw):
+    """Validate, record and print the deviceId; exit 2 if it does not work."""
+    try:
+        browsers = Browsers()
+        try:
+            device = find_device(browsers, state.get("devices_before", []), dest, **kw)
+        finally:
+            browsers.close()
+    except (NotConnected, McpError, OSError) as e:
+        state["device"] = None
+        save_state(dest, state)
+        print(f"error: Claude extension NOT validated: {e}\nChrome is still running. Open the Claude "
+              "extension in the nested window, log in if it asks (the user does this), then run `check`.",
+              file=sys.stderr)
+        sys.exit(2)
+    state["device"] = device
+    save_state(dest, state)
+    print(f"deviceId={device}")
+
+
+def cmd_check(args):
+    dest = nested_dir(args.account or claude_account())
+    state = load_state(dest)
+    if not state or not alive(state, "chrome"):
+        sys.exit(f"not running ({dest})")
+    check_device(dest, state, timeout=args.timeout)
+
+
 def chrome_command(dest, size, port, urls, cdp=False):
     w, h = size.split("x")
     return ["google-chrome", f"--user-data-dir={dest}", "--profile-directory=Default",
@@ -472,9 +655,63 @@ def chrome_command(dest, size, port, urls, cdp=False):
               if cdp or port else []), *urls]
 
 
-def window_up(display):
-    """Whether Chrome has a visible window on the nested display."""
-    return subprocess.run(["xdotool", "search", "--onlyvisible", "--class", "google-chrome"],
+def display_dir():
+    d = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~/.cache"), "nested-chrome")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    return d
+
+
+def x_ready(n):
+    return os.path.exists(f"/tmp/.X11-unix/X{n}")
+
+
+def record(dest, state, key, pid):
+    """Saved after every spawn, so that what was started can always be found."""
+    state[key] = pid
+    state["starts"][key] = proc_start(pid)
+    save_state(dest, state)
+
+
+def ensure_display(size):
+    """The nested X server and its clipboard bridge: started once, then shared
+    by every nested Chrome and left open until `stop-display`."""
+    d = display_dir()
+    state = load_state(d)
+    host = os.environ.get("DISPLAY", ":0")
+    if not (state and alive(state, "xephyr")):
+        if state:
+            stop_recorded(d, state, SERVER_KEYS)
+        state = {"display": free_display(), "host": host, "boot_id": boot_id(), "starts": {}}
+        n = state["display"]
+        # -noreset: the server must survive its last client closing.
+        record(d, state, "xephyr", spawn(["Xephyr", f":{n}", "-screen", size, "-title", f"Nested Chrome :{n}",
+                                          "-resizeable", "-no-host-grab", "-noreset"],
+                                         log=os.path.join(d, "xephyr.log")))
+        for _ in range(50):
+            if x_ready(n):
+                break
+            time.sleep(0.2)
+        else:
+            stop_recorded(d, state, SERVER_KEYS)
+            sys.exit(f"error: Xephyr :{n} did not start; see {d}/xephyr.log")
+    if not alive(state, "clipbridge"):
+        record(d, state, "clipbridge", spawn([sys.executable, os.path.abspath(__file__), "clipbridge",
+                                              state.get("host", host), f":{state['display']}"],
+                                             log=os.path.join(d, "clipbridge.log")))
+    return state
+
+
+def display_size(display, default):
+    """Current size of the nested display, which the user can resize."""
+    r = subprocess.run(["xdotool", "getdisplaygeometry"], env={**os.environ, "DISPLAY": f":{display}"},
+                       capture_output=True, text=True)
+    return "x".join(r.stdout.split()) if r.returncode == 0 else default
+
+
+def window_up(display, pid):
+    """Whether this Chrome has a visible window on the nested display."""
+    return subprocess.run(["xdotool", "search", "--all", "--onlyvisible", "--pid", str(pid),
+                           "--class", "google-chrome"],
                           env={**os.environ, "DISPLAY": f":{display}"},
                           capture_output=True).returncode == 0
 
@@ -486,11 +723,8 @@ def cmd_start(args):
     if state and alive(state, "chrome"):
         sys.exit(f"already running: DISPLAY=:{state['display']} CDP port {state['port'] or 'off'} ({dest})")
     if state:
-        # Chrome is gone (closed or crashed) but its Xephyr and clipboard
-        # bridge may live on. Starting again without stopping them would
-        # orphan both, the bridge still copying the user's clipboard.
         print("cleaning up the previous run (Chrome had exited)")
-        stop_recorded(dest, state)
+        stop_recorded(dest, state, BROWSER_KEYS)
 
     if args.refresh:
         for d in (dest, cache_dir(dest)):
@@ -525,49 +759,38 @@ def cmd_start(args):
     harden_prefs(dest, dest)
     ensure_claude_ext(dest)
 
-    display = free_display()
-    host = os.environ.get("DISPLAY", ":0")
+    display = ensure_display(args.size)["display"]
     state = {"account": account, "display": display, "port": None, "ws_path": None, "cdp": bool(args.cdp or args.port),
              "boot_id": boot_id(), "starts": {}}
-
-    def record(key, pid):
-        # Saved after every spawn, so `stop` can always find what was started.
-        state[key] = pid
-        state["starts"][key] = proc_start(pid)
-        save_state(dest, state)
-
-    record("xephyr", spawn(["Xephyr", f":{display}", "-screen", args.size, "-title",
-                            f"Nested Chrome ({account}) :{display}", "-resizeable", "-no-host-grab"],
-                           log=os.path.join(dest, "xephyr.log")))
-    for _ in range(50):
-        if os.path.exists(f"/tmp/.X11-unix/X{display}"):
-            break
-        time.sleep(0.2)
-    else:
-        stop_recorded(dest, state)
-        sys.exit(f"error: Xephyr :{display} did not start; see {dest}/xephyr.log")
 
     # Without WAYLAND_DISPLAY (and with --ozone-platform=x11) Chrome cannot
     # open its window on a Wayland desktop instead of the nested display.
     env = {k: v for k, v in os.environ.items() if k != "WAYLAND_DISPLAY"}
     env["DISPLAY"] = f":{display}"
-    record("clipbridge", spawn([sys.executable, os.path.abspath(__file__), "clipbridge", host, f":{display}"],
-                               log=os.path.join(dest, "clipbridge.log")))
     # Port 0: Chrome picks a free port and writes it to DevToolsActivePort in
     # its user-data-dir. A fixed port that something else already holds does
     # not stop Chrome starting; the other listener would just answer for it.
     active_port_file = os.path.join(dest, "DevToolsActivePort")
     if os.path.exists(active_port_file):
         os.remove(active_port_file)  # left by the previous run
-    record("chrome", spawn(chrome_command(dest, args.size, args.port, args.urls, args.cdp),
-                           env=env, log=os.path.join(dest, "chrome.log")))
+    try:
+        browsers = Browsers()
+        try:
+            state["devices_before"] = [[d["deviceId"], d["connectedAt"]] for d in list_devices(browsers)]
+        finally:
+            browsers.close()
+    except (McpError, OSError) as e:
+        stop_recorded(dest, state, BROWSER_KEYS)
+        sys.exit(f"error: cannot ask Claude Code for the connected browsers: {e}")
+    record(dest, state, "chrome", spawn(chrome_command(dest, display_size(display, args.size), args.port, args.urls, args.cdp),
+                                        env=env, log=os.path.join(dest, "chrome.log")))
     active = None
     for _ in range(60):
         time.sleep(0.5)
         if not alive(state, "chrome"):
-            stop_recorded(dest, state)
+            stop_recorded(dest, state, BROWSER_KEYS)
             sys.exit(f"error: Chrome exited; see {dest}/chrome.log")
-        if not window_up(display):
+        if not window_up(display, state["chrome"]):
             continue
         if not state["cdp"]:
             break
@@ -582,7 +805,8 @@ def cmd_start(args):
         state["port"], state["ws_path"] = active
         save_state(dest, state)
     cdp = f"http://127.0.0.1:{state['port']}" if active else "off"
-    print(f"running: account={account} DISPLAY=:{display} CDP={cdp} dir={dest}")
+    print(f"running: account={account} DISPLAY=:{display} CDP={cdp} dir={dest}", flush=True)
+    check_device(dest, state)
 
 
 def cmd_status(args):
@@ -591,10 +815,12 @@ def cmd_status(args):
     state = load_state(dest)
     if not state:
         sys.exit(f"not started ({dest})")
-    for k in ("xephyr", "clipbridge", "chrome"):
-        pid = state.get(k)
-        print(f"{k:<10} pid {pid if pid else '-':<8} {'running' if alive(state, k) else 'stopped'}")
+    server = load_state(display_dir()) or {}
+    for k, st in (("xephyr", server), ("clipbridge", server), ("chrome", state)):
+        pid = st.get(k)
+        print(f"{k:<10} pid {pid if pid else '-':<8} {'running' if alive(st, k) else 'stopped'}")
     port = state.get("port")
+    print(f"deviceId   {state.get('device') or '- (not validated; run `check`)'}")
     if state.get("cdp") is False:
         print(f"display    :{state['display']}\ncdp        off")
         return
@@ -611,8 +837,17 @@ def cmd_stop(args):
     state = load_state(dest)
     if not state:
         sys.exit(f"not started ({dest})")
-    stop_recorded(dest, state)
-    print("stopped")
+    stop_recorded(dest, state, BROWSER_KEYS)
+    print("stopped Chrome; the nested display stays open (close it with `stop-display`)")
+
+
+def cmd_stop_display(args):
+    d = display_dir()
+    state = load_state(d)
+    if not state or not alive(state, "xephyr"):
+        sys.exit("no nested display is running")
+    stop_recorded(d, state, SERVER_KEYS)
+    print(f"closed the nested display :{state['display']}")
 
 
 def clip_get(display):
@@ -672,7 +907,11 @@ def main():
     s.add_argument("--port", type=int, help="like --cdp, on this port")
     s.add_argument("urls", nargs="*")
     s.set_defaults(fn=cmd_start)
+    k = sub.add_parser("check")
+    k.add_argument("--timeout", type=float, default=90, help="seconds to wait for the extension to connect")
+    k.set_defaults(fn=cmd_check)
     sub.add_parser("status").set_defaults(fn=cmd_status)
+    sub.add_parser("stop-display", help="close the nested X server; browsers in it exit").set_defaults(fn=cmd_stop_display)
     sub.add_parser("stop").set_defaults(fn=cmd_stop)
     c = sub.add_parser("clipbridge")
     c.add_argument("host")

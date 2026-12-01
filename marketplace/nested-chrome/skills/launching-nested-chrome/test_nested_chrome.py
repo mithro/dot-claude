@@ -8,6 +8,8 @@ import io
 import json
 import os
 import sqlite3
+import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -184,7 +186,7 @@ class InstallExtension(Base):
         self.have(1)
         def launched(*a, **k):
             raise InterruptedError
-        for name, fake in (("nested_dir", lambda a: self.build), ("spawn", launched)):
+        for name, fake in (("nested_dir", lambda a: self.build), ("spawn", launched), ("display_dir", lambda: self.root)):
             self.addCleanup(setattr, nc, name, getattr(nc, name))
             setattr(nc, name, fake)
         class Args:
@@ -235,7 +237,7 @@ class CleanStart(Base):
         write_json(os.path.join(d, "Preferences"), {"profile": {"exit_type": "Crashed"}, "pinned_tabs": [{"url": "x"}]})
         def launched(*a, **k):
             raise InterruptedError
-        for name, fake in (("nested_dir", lambda a: os.path.dirname(d)), ("spawn", launched)):
+        for name, fake in (("nested_dir", lambda a: os.path.dirname(d)), ("spawn", launched), ("display_dir", lambda: self.root)):
             self.addCleanup(setattr, nc, name, getattr(nc, name))
             setattr(nc, name, fake)
         class Args:
@@ -270,11 +272,142 @@ class Cdp(Base):
         state = {"display": 9, "port": None, "ws_path": None, "cdp": False}
         self.addCleanup(setattr, nc, "load_state", nc.load_state)
         nc.load_state = lambda d: state
+        self.addCleanup(setattr, nc, "display_dir", nc.display_dir)
+        nc.display_dir = lambda: self.root
         class Args:
             account = ME
         with contextlib.redirect_stdout(out):
             nc.cmd_status(Args)
         self.assertRegex(out.getvalue(), r"(?m)^cdp +off$")
+
+
+class FakeBrowsers:
+    """Stands in for Claude Code's browser MCP server. Opening a tab writes its
+    ID to the session file of the profile that the selected device runs in."""
+
+    def __init__(self, devices, profiles):
+        self.devices, self.profiles = devices, profiles
+        self.selected, self.tabs, self.log, self.next = None, {}, [], 1000
+
+    def call(self, name, **a):
+        self.log.append(name)
+        tabs = self.tabs.setdefault(self.selected, [])
+        if name == "list_connected_browsers":
+            return json.dumps(self.devices)
+        if name == "select_browser":
+            self.selected = a["deviceId"]
+        elif name == "tabs_create_mcp" or (name == "tabs_context_mcp" and a["createIfEmpty"] and not tabs):
+            self.next += 7
+            tabs.append(self.next)
+            d = os.path.join(self.profiles[self.selected], "Default", "Sessions")
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, "Session_1"), "ab") as f:
+                f.write(b"\0x" + struct.pack("<i", self.next) + b"y")
+        elif name == "tabs_close_mcp":
+            tabs.remove(a["tabId"])
+        return json.dumps({"availableTabs": [{"tabId": t} for t in tabs]})
+
+
+def dev(i, t, use=False):
+    return {"deviceId": i, "connectedAt": t, **({"inUse": True} if use else {})}
+
+
+class Validate(Base):
+    def setUp(self):
+        super().setUp()
+        self.dest, self.other = os.path.join(self.root, "nested"), os.path.join(self.root, "other")
+
+    def browsers(self, *devices, **profiles):
+        return FakeBrowsers(list(devices), {d["deviceId"]: profiles.get(d["deviceId"], self.dest) for d in devices})
+
+    def find(self, b, before=(("old", 1),)):
+        return nc.find_device(b, [list(x) for x in before], self.dest, timeout=0.2, poll=0.05, tab_timeout=0.3)
+
+    def test_returns_the_new_device(self):
+        self.assertEqual(self.find(self.browsers(dev("old", 1), dev("new", 2))), "new")
+
+    def test_reconnected_device_counts_as_new(self):
+        self.assertEqual(self.find(self.browsers(dev("old", 9))), "old")
+
+    def test_devices_connected_before_are_never_touched(self):
+        b = self.browsers(dev("old", 1))
+        with self.assertRaisesRegex(nc.NotConnected, "did not connect"):
+            self.find(b)
+        self.assertEqual(set(b.log), {"list_connected_browsers"})
+
+    def test_device_of_another_chrome_is_refused_and_its_tab_closed(self):
+        b = self.browsers(dev("new", 2), new=self.other)
+        with self.assertRaisesRegex(nc.NotConnected, "not in this Chrome"):
+            self.find(b)
+        self.assertEqual(b.tabs["new"], [])
+
+    def test_never_loads_or_reads_a_page(self):
+        b = self.browsers(dev("new", 2))
+        self.find(b)
+        self.assertLessEqual(set(b.log), {"list_connected_browsers", "select_browser", "tabs_context_mcp",
+                                          "tabs_create_mcp", "tabs_close_mcp"})
+
+    def test_own_tab_closed_and_existing_tabs_left(self):
+        b = self.browsers(dev("new", 2))
+        b.tabs["new"] = [5]
+        self.find(b)
+        self.assertEqual(b.tabs["new"], [5])
+
+    def test_previous_selection_restored(self):
+        b = self.browsers(dev("old", 1, use=True), dev("new", 2))
+        self.find(b)
+        self.assertEqual(b.selected, "old")
+
+    def test_wrong_candidate_then_right_one(self):
+        self.assertEqual(self.find(self.browsers(dev("right", 2), dev("wrong", 3), wrong=self.other)), "right")
+
+
+class Server(Base):
+    """The nested X server lives on its own; browsers come and go."""
+
+    def setUp(self):
+        super().setUp()
+        self.started = []
+        for name, fake in (("display_dir", lambda: self.root), ("spawn", self.spawn),
+                           ("x_ready", lambda n: True), ("free_display", lambda: 77)):
+            self.addCleanup(setattr, nc, name, getattr(nc, name))
+            setattr(nc, name, fake)
+
+    def spawn(self, cmd, env=None, log=None):
+        # A real process whose command line carries the mark alive() looks for.
+        key = "Xephyr" if cmd[0] == "Xephyr" else "clipbridge"
+        self.started.append(key)
+        p = subprocess.Popen(["sh", "-c", "while :; do sleep 60; done", key], start_new_session=True)
+        self.addCleanup(p.wait)
+        self.addCleanup(lambda: os.killpg(p.pid, 9) if p.poll() is None else None)
+        return p.pid
+
+    def test_started_once_and_reused(self):
+        a, b = nc.ensure_display("10x10"), nc.ensure_display("10x10")
+        self.assertEqual((a["display"], a["xephyr"]), (b["display"], b["xephyr"]))
+        self.assertEqual(self.started, ["Xephyr", "clipbridge"])
+
+    def test_dead_bridge_restarted_without_a_new_window(self):
+        st = nc.ensure_display("10x10")
+        os.killpg(st["clipbridge"], 9)
+        os.waitpid(st["clipbridge"], 0)
+        nc.ensure_display("10x10")
+        self.assertEqual(self.started, ["Xephyr", "clipbridge", "clipbridge"])
+
+    def test_stopping_a_browser_leaves_the_server(self):
+        st = nc.ensure_display("10x10")
+        dest = os.path.join(self.root, "nested")
+        os.makedirs(dest)
+        # As an old version recorded it: server pids in the browser's state.
+        nc.stop_recorded(dest, {k: st[k] for k in ("xephyr", "clipbridge", "starts", "boot_id")}, nc.BROWSER_KEYS)
+        self.assertTrue(nc.alive(st, "xephyr") and nc.alive(st, "clipbridge"))
+
+    def test_window_searched_by_this_chromes_pid(self):
+        calls = []
+        self.addCleanup(setattr, nc.subprocess, "run", subprocess.run)
+        nc.subprocess.run = lambda cmd, **k: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0)
+        nc.window_up(77, 4242)
+        self.assertIn("4242", calls[0])
 
 
 class Harden(Base):
@@ -370,7 +503,8 @@ class Scrub(Base):
         # A failed scrub must never leave a profile holding tokens on disk.
         open(os.path.join(self.src, "Web Data"), "w").write("not a database" * 200)
         dest = os.path.join(self.root, "nested")
-        for name, fake in (("nested_dir", lambda a: dest), ("spawn", lambda *a, **k: self.fail("launched"))):
+        for name, fake in (("nested_dir", lambda a: dest), ("spawn", lambda *a, **k: self.fail("launched")),
+                           ("display_dir", lambda: self.root)):
             self.addCleanup(setattr, nc, name, getattr(nc, name))
             setattr(nc, name, fake)
         class Args:

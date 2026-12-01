@@ -20,9 +20,10 @@ before improvising: each flag and exclusion fixes a real failure.
 ```bash
 S=<this skill dir>/nested_chrome.py
 uv run python -I $S profiles              # * marks the profile to copy
-uv run python -I $S start https://site/   # prints DISPLAY
+uv run python -I $S start https://site/   # prints DISPLAY, then the validated deviceId
+uv run python -I $S check                 # validate again, e.g. after the user logged in
 uv run python -I $S status
-uv run python -I $S stop
+uv run python -I $S stop                  # stops Chrome only
 DISPLAY=:<n> import -window root -resize 60% shot.png   # look at it
 ```
 
@@ -62,13 +63,18 @@ DISPLAY=:<n> import -window root -resize 60% shot.png   # look at it
 | Let the user type passwords; the clipboard bridge carries their paste both ways | Never ask for credentials in chat |
 | Re-copy only with `start --refresh` | It deletes logins made inside the nested browser. To drop a copy by hand, delete both `~/.config/chrome-nested-<slug>` and `~/.cache/chrome-nested-<slug>` (Chrome's disk cache lives outside the user-data-dir) |
 | Never start the copy by hand or allow Chrome sign-in in it | With sign-in allowed, a scrubbed copy that finds Google web logins calls Google's `/Logout` with the cookies it shares with the real profile (seen in testing against a fake server) |
-| Stop with `stop` (process groups it started) | Never `pkill chrome` - that kills the user's browser |
+| Stop with `stop` | Never `pkill chrome` - that kills the user's browser |
+| Leave the nested display open; `stop-display` only when the user asks | It is started once and shared by all nested Chromes. Closing and reopening it pops a window up on the user's desktop |
+| Never load localhost or LAN pages in it to test something | Chrome and the extension ask the user for permission. Any new site asks too, and answering is the user's job |
 | Take the CDP port from `start` or `status`, every time | Chrome picks a free port per start. A guessed or remembered port may belong to another browser, and `cdp_eval.py` would run there with its cookies |
 
 ## Driving it
 
-- **Claude in Chrome**: two browsers now run the extension. Call
-  `list_connected_browsers` then `select_browser` for the nested one.
+- **Claude in Chrome**: call `select_browser` with the `deviceId` that
+  `start` prints. `start` has proven that this device is the Chrome it
+  launched: it opens a blank tab through the extension, finds it in that
+  Chrome's session files and closes it (about 40 s; exit 2 if it fails, with
+  Chrome left running). It loads no page, as each site needs the user's OK. Never pick a device from `list_connected_browsers` by guess.
 - **X input and screenshots** for what the extension cannot do:
   `DISPLAY=:<n> import -window root shot.png`, then `DISPLAY=:<n> xdotool
   mousemove X Y click 1` / `type` / `key`. Always set DISPLAY to the nested
@@ -97,6 +103,7 @@ DISPLAY=:<n> import -window root -resize 60% shot.png   # look at it
   `start --refresh`.
 - **Nested browser missing from `list_connected_browsers`.** Open the Claude
   extension in the nested window. If it shows *Log in*, the user logs it in
-  there: the extension's login does not reliably survive copying.
+  there (the extension's login does not reliably survive copying), then run
+  `check`.
 - **Typing lost right after launch.** Wait for the page to load and click
   into the field again before concluding paste is broken.
