@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run every hook plugin's tests.
 
-Two test styles live under marketplace/hook-*/hooks/:
+Two test styles live under marketplace/*/hooks/:
 
   - pytest-style modules (contain `def test_...`), run via
     `uv run --with pytest python -m pytest`;
@@ -41,7 +41,7 @@ def run_one(path: Path) -> bool:
 
 def main(argv: list[str]) -> int:
     needle = argv[1] if len(argv) > 1 else ""
-    files = sorted(ROOT.glob("marketplace/hook-*/hooks/test_*.py"))
+    files = sorted(ROOT.glob("marketplace/*/hooks/test_*.py"))
     files = [f for f in files if needle in str(f)]
     if not files:
         print("no test files matched", file=sys.stderr)

@@ -1,86 +1,116 @@
 ---
 name: launching-nested-chrome
-description: Use when an agent needs its own Chrome to drive a website (CDP or the Claude in Chrome extension) on a Linux desktop without disturbing the user's Chrome, using the Chrome profile of the Claude account Claude Code is logged into - e.g. portals needing the user's login, sites where the user must sign in or paste a password, or when remote debugging is refused on the default profile.
+description: Use when a website must be driven with the Claude in Chrome tools and no deviceId for this session is known yet, no browser is connected, several are connected and it is unclear which to select, a browser call was refused by a hook, or the selected browser stopped responding (timeouts, disconnected, not in list_connected_browsers). Linux desktops only.
 ---
 
-# Launching a nested Chrome
+# Getting a nested Chrome
 
-## Overview
-
-Run a second Chrome on its own Xephyr X display, using a **copy** of the
-Chrome profile named after the Claude Code account. The user sees one
-window they can click and paste into; nothing else touches their desktop,
-their real profile or Chrome sync.
-
-`nested_chrome.py` (next to this file) does all of it. Read its `--help`
-before improvising: each flag and exclusion fixes a real failure.
-
-## Quick reference
+Agents share Chromes that are like the user's normal one (a copy of the Claude
+account's profile) but never disturb it: they run in a nested X display, so
+no window, tab or "is debugging this browser" bar appears where the user is
+working or typing. This skill answers one question: **which deviceId should
+this session use?**
 
 ```bash
-S=<this skill dir>/nested_chrome.py
-uv run python -I $S profiles              # * marks the profile to copy
-uv run python -I $S start https://site/   # prints DISPLAY and CDP port
-uv run python -I $S status
-uv run python -I $S stop
-uv run <this skill dir>/cdp_eval.py --port <port> --url site 'document.title'
-DISPLAY=:<n> import -window root -resize 60% shot.png   # look at it
+uv run python -I <this skill dir>/nested_chrome.py start
 ```
 
-## Choosing the profile
+It ends with `deviceId=<id>`, proven to work (3 to 45 s). Pass that to
+`mcp__claude-in-chrome__select_browser`. Then work with the normal
+mcp__claude-in-chrome__ tools.
 
-- The Claude account is `claude auth status` → `email`.
-- The profile to copy is the one whose **name** is that email and which is
-  **not signed in to Chrome** (`chrome-signin=-`). That one profile holds the
-  Claude extension signed in as that account, so the copy pairs with this
-  Claude Code session.
-- The script refuses a profile signed in to Chrome. A copy would clone its
-  sync identity (sync device, GCM registrations) and fight the real one.
-- No such profile? Ask the user to create one: Chrome profile menu → Add →
-  *Continue without an account*, name it the Claude account's email,
-  install Claude in Chrome and sign it in. Or use `start --fresh`: the
-  user installs the extension from the Web Store inside the nested window
-  and signs in there. Never fall back to a profile of another account.
-- The copy carries that profile's website logins (e.g. Google). That is
-  the point, but say so to the user.
+## When to run `start`
 
-## Rules
-
-| Do | Why |
+| Situation | Next call |
 |---|---|
-| Use the script's copy (`~/.config/chrome-nested-<account>`), never the real user-data-dir | Chrome ≥136 refuses `--remote-debugging-port` on the default dir, and a shared dir opens tabs in the user's running Chrome |
-| Keep the default password store (no `--password-store=basic`) | Copied cookies are encrypted with the desktop keyring key; `basic` silently logs everything out |
-| Leave `--ozone-platform=x11` and unset `WAYLAND_DISPLAY` | Otherwise Chrome opens on the Wayland desktop, not in Xephyr |
-| Let the user type passwords; the clipboard bridge carries their paste both ways | Never ask for credentials in chat |
-| Re-copy only with `start --refresh` | It deletes logins made inside the nested browser |
-| Stop with `stop` (process groups it started) | Never `pkill chrome` - that kills the user's browser |
-| Take the CDP port from `start` or `status`, every time | Chrome picks a free port per start. A guessed or remembered port may belong to another browser, and `cdp_eval.py` would run there with its cookies |
+| No deviceId known in this session | `start`, then `select_browser` |
+| deviceId known, any page to open, read or click | the mcp__claude-in-chrome__ tool itself |
+| Calls on the deviceId time out, or it is disconnected | `start`, then `select_browser` with the ID it prints |
+| A hook refused a call | what it says: `select_browser`, or `start` and then `select_browser` |
+| Work finished | `tabs_close_mcp` for your own tabs; Chrome and the display stay running |
 
-## Driving it
+`start` takes no URL. Open pages with `navigate`.
 
-- **CDP** (`cdp_eval.py`, port 127.0.0.1 only): `fetch()` from the page
-  carries its cookies, so read the site's JSON endpoints instead of scraping.
-  Use real input (`Input.dispatchMouseEvent`) for widgets that ignore
-  scripted `.click()`.
-- **Claude in Chrome**: two browsers now run the extension. Call
-  `list_connected_browsers` then `select_browser` for the nested one.
-- No window manager runs in Xephyr: `xdotool windowactivate` fails; use
-  `xdotool mousemove X Y click 1` (DISPLAY=:<n>).
+## Which kind
 
-## Common mistakes
+- **General purpose** (plain `start`): a copy of the user's profile. The default.
+- **Single purpose** (`start --purpose <name>`): a separate profile that holds
+  only the logins of one site or job, e.g. `discord`. `status` lists them as
+  `chrome-purpose-<name>`. If the task is about what one is named after, use it
+  and never a general one; use it for nothing else. A task that needs both runs
+  `start` again, with or without `--purpose`, and selects the ID it prints.
+- `ERR_PROXY_CONNECTION_FAILED` there means that the site is outside the profile's
+  hosts: use the general one for it, or ask the user to add it.
+- Create a single-purpose profile (`--purpose <name> --fresh`) only when the user
+  asks for one. Never `stop` one unasked: its logins exist nowhere else.
 
-- **Testing paste with the user's real clipboard.** The nested window is
-  on their screen; pasting shows whatever they copied. Ask the user to copy
-  a harmless word and paste it. Automated test only with their OK: save the
-  clipboard (check `xclip -o -t TARGETS`; it may be an image), use a dummy
-  string, restore after `stop`.
-- **Forgetting what the bridge exposes.** It carries text only, both ways:
-  a password the user copies sits in the nested clipboard where the agent
-  can read it, and a copy inside the nested window replaces the user's
-  clipboard. The CDP port has no authentication from other local processes.
-- **Logins missing after the first copy.** The profile is copied while the
-  real Chrome may be writing it (`start` warns when it is running). If the
-  nested browser comes up logged out, close the real Chrome and run
-  `start --refresh`.
-- **Typing lost right after launch.** Wait for the page to load and click
-  into the field again before concluding paste is broken.
+## Only that browser
+
+`start` grants this session exactly one deviceId. Other connected browsers are
+the user's own or another session's, also when they are the only one left,
+carry a fitting name, or are logged in to the site you need. A hook refuses
+them; a refusal says what to do next, so do that. Do not work around it with
+another tool, browser or script. If `start` cannot give you a browser, stop and
+tell the user why. If the user asks for another browser, say the hook
+refuses it and let them decide.
+
+Subagents use the same granted browser: give them its deviceId.
+
+## What `start` does
+
+| It finds | It does |
+|---|---|
+| a working Chrome | returns its deviceId |
+| a stopped or crashed profile | starts it and validates the extension |
+| a Chrome that stopped responding | fixes it: resumes, reopens its window, restarts it on the same profile if proven hung |
+| a Chrome with the wrong setup | leaves it alone and uses another profile |
+| no general-purpose profile | makes one |
+| no such single-purpose profile, or it runs with the wrong setup | exit 1; ask the user |
+| a login missing | exit 2, `NEEDS USER` |
+
+Other sessions may be using any Chrome that runs. Run `stop` or
+`stop-display` only when the user asks for it.
+
+## `NEEDS USER` (exit 2): set it up with the user
+
+`start` has brought that Chrome to the front of the nested display and opened
+the pages to log in on. Do every step yourself
+that is not the user's:
+
+1. `nested_chrome.py x <name> import -window root shot.png` (name from the
+   message) and read it. Never set DISPLAY by hand.
+2. Take the next step by what is on screen, then back to 1:
+
+| On screen | You |
+|---|---|
+| another tab in front, *Log in*, *Continue*, *Next* | click it: `x <name> xdotool mousemove X Y click 1` |
+| a cookie banner | click the choice that declines |
+| *Authorize*, *Connect*, accept terms | ask the user in chat, naming the account and what it grants; after their yes, click it |
+| the wrong account | stop and ask the user |
+| email, password, 2FA code, CAPTCHA or Cloudflare box | the user does it in the nested window; say exactly where |
+| the extension or Chrome asks to allow something (a site, microphone) | the user answers it in the nested window |
+
+3. Once it looks logged in, run `start` again. Exit 2 again: back to step 1.
+
+If the user closed the pages, run `setup`; if they reinstalled the extension,
+`setup --forget`.
+A screenshot that shows the extension logged in as another account, an error
+or a blank page: report it and debug that Chrome. Never switch to another
+browser from `list_connected_browsers` instead.
+
+## What the tools cannot do
+
+- **The user** ticks CAPTCHAs, types passwords and answers permission prompts
+  in the nested window, whichever tools are at hand. Everything else is yours.
+- **Outside the page** (Chrome dialogs): `nested_chrome.py x <name>
+  import -window root shot.png`, or `... x <name> xdotool mousemove X Y click 1`.
+  It puts that Chrome in front on its own display, so input cannot reach the
+  user's desktop or another nested Chrome.
+- **CDP**: `start --cdp`, after asking the user, gives a separate Chrome for
+  `cdp_eval.py --port <printed port>`. Its port has no password, and sites see
+  `navigator.webdriver = true`.
+
+Tests must not paste the user's real clipboard (a bridge shares it with the
+nested display) or load localhost or LAN pages (these ask for permission).
+
+See reference.md for profiles, what is copied, and why.
