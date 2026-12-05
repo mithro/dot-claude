@@ -59,6 +59,7 @@ browser meanwhile.
 | `release NAME` | driving refused because a key or button is held, or Caps Lock is on |
 | `setup NAME [--forget]` | show the setup pages again; `--forget` after the extension was reinstalled |
 | `x NAME -- CMD...` | run another X program on the nested display with NAME in front |
+| `cdp NAME tabs\|eval ...` | page JavaScript on a `"cdp": true` Chrome (see "Page JavaScript and CDP") |
 | `doctor` | what this host's display needs, with the install line |
 | `stop NAME`, `stop-display`, `adopt DIR NAME` | **only when the user asks**: other sessions may be using them |
 
@@ -146,12 +147,12 @@ For JavaScript in a page, including `fetch` with the site's cookies, use
 Claude in Chrome's `javascript_tool` on your granted Chrome.
 
 A Chrome the user configured with `"cdp": true` also answers
-`claude-chrome cdp NAME tabs` and
+`claude-chrome cdp NAME tabs [--json]` and
 `claude-chrome cdp NAME eval [--tab ID|--url-match REGEX] [--await] [--] EXPR`
 (`-` reads EXPR from stdin), only for a session it is granted to:
 
-- Output is JSON: `.json()` in the page returns an object, `| jq -r .`
-  gives raw text.
+- `eval` prints JSON: `.json()` in the page returns an object instead of a
+  quoted string; `| jq -r .` gives raw text.
 - A promise needs `--await`. Without it the command fails after the
   expression has already run, so a rerun repeats its side effects (a POST,
   say).
@@ -177,7 +178,8 @@ A Chrome the user configured with `"cdp": true` also answers
 - `--refresh` and `--purpose` are gone (see above; purpose Chromes are
   configured). `--cdp`, `--port` and `cdp_eval.py` are gone: see "Page
   JavaScript and CDP". A Python `chrome-nested-<slug>-cdp` becomes Chrome
-  `<slug>-cdp` with `"cdp": true`; a running one is refused until stopped.
+  `<slug>-cdp` with `"cdp": true`; a running one is refused until the user
+  has it stopped and started again.
 
 The full reference: README.md of mithro/go-claude-profile, section
 "claude-chrome".
