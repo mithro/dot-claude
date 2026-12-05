@@ -14,8 +14,13 @@ $CLAUDE_CONFIG_DIR/.claude.json) under "oauthAccount", so read it from there.
 The file is re-read on every refresh, so a /login to another account shows up
 at once.
 
-Each account gets its own colour so a glance tells them apart. Known accounts
-are pinned: hashing just three emails onto a colour wheel collides too easily
+Each account gets its own colour so a glance tells them apart. The colour comes
+from `claude-profile list --json` (its account_details[].color.xterm), so every
+tool shows an account in the same colour. That call is cached for CACHE_TTL
+seconds in $XDG_RUNTIME_DIR, keyed on the mtime of claude-profile's
+config.json, and capped at PROFILE_TIMEOUT seconds. When claude-profile is
+missing, fails, is slow, prints bad JSON or does not list the account, the
+colours below are used instead. Known accounts are pinned: hashing just three emails onto a colour wheel collides too easily
 (claude@wafer.space and claude@mith.ro land 8 degrees apart). Any other
 account is hashed onto FALLBACK_COLOURS, which shares no colour with the
 pinned ones, so a new account can never pass for a known one. The hash is
@@ -27,7 +32,10 @@ as in claude-profile's other tools.
 import json
 import os
 import pathlib
+import signal
+import subprocess
 import sys
+import time
 
 # Shown in place of any part (account, directory) we cannot find.
 UNKNOWN = "???"
@@ -64,8 +72,141 @@ def fallback_colour(email: str) -> int:
     return FALLBACK_COLOURS[index]
 
 
+# How long to wait for `claude-profile list --json`, and how long its answer
+# (or its failure) is reused.
+PROFILE_TIMEOUT = 0.3
+CACHE_TTL = 30.0
+CACHE_NAME = "statusline-email-colours.json"
+
+
+def profile_config_file() -> pathlib.Path:
+    config_home = os.environ.get("XDG_CONFIG_HOME") or pathlib.Path.home() / ".config"
+    return pathlib.Path(config_home) / "claude-profile" / "config.json"
+
+
+def cache_file() -> pathlib.Path | None:
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
+    return pathlib.Path(runtime_dir) / CACHE_NAME if runtime_dir else None
+
+
+def config_mtime() -> int | None:
+    try:
+        return profile_config_file().stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def parse_profile_list(output: str) -> dict[str, int]:
+    """email -> xterm colour from `claude-profile list --json`; bad entries skipped."""
+    colours = {}
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return colours
+    details = data.get("account_details") if isinstance(data, dict) else None
+    for entry in details if isinstance(details, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        email = entry.get("email")
+        colour = entry.get("color")
+        xterm = colour.get("xterm") if isinstance(colour, dict) else None
+        # bool is an int subclass; true is not a colour.
+        if (
+            isinstance(email, str)
+            and isinstance(xterm, int)
+            and not isinstance(xterm, bool)
+            and 0 <= xterm <= 255
+        ):
+            colours[normalise(email)] = xterm
+    return colours
+
+
+def run_claude_profile() -> dict[str, int]:
+    """Ask claude-profile; {} when it is missing, fails, is slow or talks nonsense."""
+    try:
+        proc = subprocess.Popen(
+            ["claude-profile", "list", "--json"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            # Its own process group, so a timeout kills any children too and
+            # none is left holding the pipe open.
+            start_new_session=True,
+        )
+    except OSError:
+        return {}
+    try:
+        output, _ = proc.communicate(timeout=PROFILE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        proc.communicate()
+        return {}
+    if proc.returncode != 0:
+        return {}
+    return parse_profile_list(output)
+
+
+def read_cache(path: pathlib.Path, mtime: int | None, now: float) -> dict[str, int] | None:
+    try:
+        cached = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(cached, dict) or cached.get("config_mtime") != mtime:
+        return None
+    written = cached.get("written")
+    colours = cached.get("colours")
+    if not isinstance(written, (int, float)) or not isinstance(colours, dict):
+        return None
+    if not 0 <= now - written < CACHE_TTL:
+        return None
+    return {
+        k: v
+        for k, v in colours.items()
+        if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)
+    }
+
+
+def write_cache(path: pathlib.Path, mtime: int | None, now: float, colours: dict[str, int]) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump({"config_mtime": mtime, "written": now, "colours": colours}, f)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
+def profile_colours() -> dict[str, int]:
+    """claude-profile's colours, from the cache while it is fresh."""
+    mtime = config_mtime()
+    now = time.time()
+    path = cache_file()
+    if path is not None:
+        cached = read_cache(path, mtime, now)
+        if cached is not None:
+            return cached
+    colours = run_claude_profile()
+    if path is not None:
+        write_cache(path, mtime, now, colours)
+    return colours
+
+
 def colour_for(email: str) -> int:
     email = normalise(email)
+    try:
+        colour = profile_colours().get(email)
+    except Exception:  # Never let a bug here blank or break the status line.
+        colour = None
+    if colour is not None:
+        return colour
     if email in PINNED_COLOURS:
         return PINNED_COLOURS[email]
     return fallback_colour(email)

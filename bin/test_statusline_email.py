@@ -10,10 +10,16 @@
 Temporary files go under the repository's .tmp/ (gitignored), never /tmp.
 """
 
+import contextlib
 import importlib.util
+import io
+import json
+import os
 import pathlib
-import sys
+import tempfile
+import time
 import unittest
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 TMP_ROOT = HERE.parent / ".tmp"
@@ -57,6 +63,221 @@ class FallbackHashTest(unittest.TestCase):
 
     def test_fallback_palette_shares_nothing_with_pinned(self):
         self.assertFalse(set(statusline.FALLBACK_COLOURS) & set(statusline.PINNED_COLOURS.values()))
+
+
+PROFILE_LIST = {
+    "accounts": ["me@example.com", "claude@example.com"],
+    "account_details": [
+        {
+            "email": "me@example.com",
+            "color": {"light": "#1baf7a", "dark": "#00d787", "xterm": 35},
+            "color_source": "config",
+        },
+        {
+            "email": "Claude@Example.com",
+            "color": {"light": "#a68a00", "dark": "#ffd700", "xterm": 220},
+            "color_source": "fallback",
+        },
+    ],
+    "profiles": [],
+    "configs": [],
+    "chromes": [],
+}
+
+
+class ProfileTestCase(unittest.TestCase):
+    """A sandbox: fake claude-profile on PATH, own XDG dirs and HOME."""
+
+    def setUp(self):
+        TMP_ROOT.mkdir(exist_ok=True)
+        tmp = tempfile.TemporaryDirectory(dir=TMP_ROOT, prefix="test_statusline_")
+        self.addCleanup(tmp.cleanup)
+        self.root = pathlib.Path(tmp.name)
+        self.bin = self.root / "bin"
+        self.runtime = self.root / "runtime"
+        self.config_home = self.root / "config"
+        self.home = self.root / "home"
+        for d in (self.bin, self.runtime, self.config_home / "claude-profile", self.home):
+            d.mkdir(parents=True)
+        self.config = self.config_home / "claude-profile" / "config.json"
+        self.config.write_text("{}")
+        self.calls = self.root / "calls"
+        self.output = self.root / "output.json"
+        env = {
+            # Only the fake: the real claude-profile lives in /usr/bin.
+            "PATH": str(self.bin),
+            "XDG_RUNTIME_DIR": str(self.runtime),
+            "XDG_CONFIG_HOME": str(self.config_home),
+            "HOME": str(self.home),
+        }
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+
+    def fake_profile(self, body: str = "", exit_code: int = 0, output=PROFILE_LIST):
+        """Install a claude-profile that logs each call and prints self.output."""
+        if output is not None:
+            self.output.write_text(output if isinstance(output, str) else json.dumps(output))
+        script = self.bin / "claude-profile"
+        script.write_text(
+            "#!/bin/sh\n"
+            f'echo "$*" >> "{self.calls}"\n'
+            f"{body}\n"
+            f'[ -f "{self.output}" ] && /bin/cat "{self.output}"\n'
+            f"exit {exit_code}\n"
+        )
+        script.chmod(0o755)
+
+    def call_count(self) -> int:
+        return len(self.calls.read_text().splitlines()) if self.calls.exists() else 0
+
+    def cache(self) -> pathlib.Path:
+        return self.runtime / statusline.CACHE_NAME
+
+
+class ClaudeProfileColourTest(ProfileTestCase):
+    def test_uses_xterm_from_account_details(self):
+        self.fake_profile()
+        self.assertEqual(statusline.colour_for("me@example.com"), 35)
+        self.assertEqual(self.calls.read_text(), "list --json\n")
+
+    def test_email_match_ignores_case_and_space(self):
+        self.fake_profile()
+        self.assertEqual(statusline.colour_for(" ME@example.com "), 35)
+        self.assertEqual(statusline.colour_for("claude@example.com"), 220)
+
+    def test_claude_profile_beats_pinned(self):
+        pinned = next(iter(statusline.PINNED_COLOURS))
+        listing = {"account_details": [{"email": pinned, "color": {"xterm": 99}}]}
+        self.fake_profile(output=listing)
+        self.assertEqual(statusline.colour_for(pinned), 99)
+
+    def test_whole_status_line(self):
+        self.fake_profile()
+        claude_dir = self.root / "claude"
+        claude_dir.mkdir()
+        (claude_dir / ".claude.json").write_text(
+            json.dumps({"oauthAccount": {"emailAddress": "me@example.com"}})
+        )
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(claude_dir)}), mock.patch(
+            "sys.stdin", io.StringIO('{"workspace": {"current_dir": "/w"}}')
+        ), contextlib.redirect_stdout(out):
+            self.assertEqual(statusline.main(), 0)
+        self.assertEqual(out.getvalue(), "\033[38;5;35m(me@example.com)\033[0m \033[01;34m/w\033[00m\n")
+
+
+class FallbackPathTest(ProfileTestCase):
+    """Each way claude-profile can let us down ends at PINNED_COLOURS, then the hash."""
+
+    def assert_falls_back(self):
+        pinned, pinned_colour = next(iter(statusline.PINNED_COLOURS.items()))
+        self.assertEqual(statusline.colour_for(pinned), pinned_colour)
+        self.assertEqual(statusline.colour_for("me@example.com"), 170)
+
+    def test_missing(self):
+        self.assert_falls_back()
+        self.assertEqual(json.loads(self.cache().read_text())["colours"], {})
+
+    def test_non_zero_exit(self):
+        self.fake_profile(exit_code=1)
+        self.assert_falls_back()
+
+    def test_bad_json(self):
+        self.fake_profile(output="not json {")
+        self.assert_falls_back()
+
+    def test_wrong_shapes(self):
+        for output in (
+            [],
+            {"account_details": "nope"},
+            {"account_details": [None, {"email": "me@example.com"}]},
+            {"account_details": [{"email": "me@example.com", "color": {"xterm": "35"}}]},
+            {"account_details": [{"email": "me@example.com", "color": {"xterm": True}}]},
+            {"account_details": [{"email": "me@example.com", "color": {"xterm": 300}}]},
+        ):
+            with self.subTest(output=output):
+                self.cache().unlink(missing_ok=True)
+                self.fake_profile(output=output)
+                self.assert_falls_back()
+
+    def test_account_not_listed(self):
+        self.fake_profile(output={"account_details": [{"email": "x@example.com", "color": {"xterm": 99}}]})
+        self.assert_falls_back()
+
+    def test_slow(self):
+        # The sleep's child keeps the pipe open: killing just the shell would hang.
+        self.fake_profile(body="/bin/sleep 5")
+        start = time.monotonic()
+        self.assert_falls_back()
+        self.assertLess(time.monotonic() - start, 2.0)
+
+    def test_internal_error_does_not_escape(self):
+        with mock.patch.object(statusline, "profile_colours", side_effect=RuntimeError("bug")):
+            self.assertEqual(statusline.colour_for("me@example.com"), 170)
+
+
+class CacheTest(ProfileTestCase):
+    def test_second_call_uses_cache(self):
+        self.fake_profile()
+        statusline.colour_for("me@example.com")
+        self.assertEqual(statusline.colour_for("me@example.com"), 35)
+        self.assertEqual(self.call_count(), 1)
+        self.assertEqual(self.cache().stat().st_mode & 0o777, 0o600)
+
+    def test_failure_is_cached_too(self):
+        self.fake_profile(body="/bin/sleep 5")
+        statusline.colour_for("me@example.com")
+        start = time.monotonic()
+        statusline.colour_for("me@example.com")
+        self.assertLess(time.monotonic() - start, 0.2)
+        self.assertEqual(self.call_count(), 1)
+
+    def test_config_change_invalidates(self):
+        self.fake_profile()
+        statusline.colour_for("me@example.com")
+        os.utime(self.config, ns=(0, self.config.stat().st_mtime_ns + 1_000_000_000))
+        statusline.colour_for("me@example.com")
+        self.assertEqual(self.call_count(), 2)
+
+    def test_config_created_invalidates(self):
+        self.config.unlink()
+        self.fake_profile()
+        statusline.colour_for("me@example.com")
+        self.config.write_text("{}")
+        statusline.colour_for("me@example.com")
+        self.assertEqual(self.call_count(), 2)
+
+    def test_expires_after_ttl(self):
+        self.fake_profile()
+        statusline.colour_for("me@example.com")
+        later = time.time() + statusline.CACHE_TTL + 1
+        with mock.patch.object(statusline.time, "time", return_value=later):
+            statusline.colour_for("me@example.com")
+        self.assertEqual(self.call_count(), 2)
+
+    def test_corrupt_cache_is_ignored(self):
+        self.fake_profile()
+        for junk in ("", "garbage", "[]", '{"config_mtime": 1}'):
+            with self.subTest(junk=junk):
+                self.cache().write_text(junk)
+                self.assertEqual(statusline.colour_for("me@example.com"), 35)
+
+    def test_no_runtime_dir_still_works(self):
+        self.fake_profile()
+        with mock.patch.dict(os.environ):
+            del os.environ["XDG_RUNTIME_DIR"]
+            self.assertEqual(statusline.colour_for("me@example.com"), 35)
+            self.assertEqual(statusline.colour_for("me@example.com"), 35)
+        self.assertEqual(self.call_count(), 2)
+
+    def test_unwritable_runtime_dir(self):
+        self.fake_profile()
+        self.runtime.chmod(0o500)
+        self.addCleanup(self.runtime.chmod, 0o700)
+        self.assertEqual(statusline.colour_for("me@example.com"), 35)
+        self.assertEqual(list(self.runtime.iterdir()), [])
 
 
 if __name__ == "__main__":
