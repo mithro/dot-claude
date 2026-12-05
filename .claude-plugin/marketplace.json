@@ -238,8 +238,8 @@
     },
     {
       "name": "google-sheets",
-      "description": "Google Sheets layout conventions \u2014 the creating-google-sheets skill plus sheetcheck.py (size columns from data not headers, lint types/formats/alignment/striping/trim)",
-      "version": "1.0.0",
+      "description": "Google Sheets layout conventions \u2014 the laying-out-google-sheets skill plus sheetcheck.py (size columns from data not headers, lint types/formats/alignment/striping/trim)",
+      "version": "1.1.0",
       "source": "./marketplace/google-sheets",
       "category": "productivity"
     },
