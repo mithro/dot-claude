@@ -1,0 +1,8 @@
+{
+  "name": "chrome-extensions",
+  "description": "Developing Chrome extensions without disturbing the user — the developing-chrome-extensions skill (load unpacked into real Chrome through the filechooser-portal mock, invisible anonymous test Chrome, CI, claude-chrome dedicated profiles, debugging, packaging) plus chromeext_harness.py and a passing example",
+  "version": "1.0.0",
+  "author": {
+    "name": "Tim Ansell"
+  }
+}

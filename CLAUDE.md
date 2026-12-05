@@ -24,6 +24,7 @@ claude plugin marketplace add mithro/dot-claude
 - `github-repo-setup` — GitHub repository configuration tools and skills
 - `google-sheets` — Google Sheets layout conventions skill + `sheetcheck.py` (column fit from data, lint)
 - `nested-chrome` — `launching-nested-chrome` skill + `claude-chrome guard` hooks (the `claude-chrome` binary from the `claude-profile` package, mithro/go-claude-profile): agent Chromes on a nested display, browser tools kept in the granted one, Playwright off the desktop. Read `marketplace/nested-chrome/DESIGN.md` before changing it
+- `chrome-extensions` — `developing-chrome-extensions` skill (SKILL.md plus one file per task: loading, automated tests, manual testing, debugging, packaging) + `scripts/chromeext_harness.py` (Xvfb + private D-Bus + `filechooser-portal` + throwaway profile + real Chrome); tests need google-chrome, Xvfb and `filechooser-portal` on PATH: `cd marketplace/chrome-extensions/skills/developing-chrome-extensions && uv run --no-project --with pytest --with playwright --with websockets pytest example/`. Re-run `chromeext_harness.py flags example/extension` when Chrome's major version changes and update the table in SKILL.md
 - `background-tasks` — `monitoring-background-tasks` skill + scripts (`bgcheck.py` unfiltered process tree, `uitasks.py` Background-dialog capture via tmux, `pane_send.py` / `pane_compact.py` for other sessions' panes); tests: `uv run --no-project marketplace/background-tasks/skills/monitoring-background-tasks/scripts/test_bgtasks.py`
 
 ### Hooks: conventions
