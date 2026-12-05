@@ -36,6 +36,12 @@ statusline = load_statusline()
 
 
 class FallbackHashTest(unittest.TestCase):
+    def setUp(self):
+        # No claude-profile here: never run the real one or touch the real cache.
+        patcher = mock.patch.object(statusline, "profile_colours", return_value={})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_fnv1a_32_reference_values(self):
         self.assertEqual(statusline.fnv1a_32(b""), 0x811C9DC5)
         self.assertEqual(statusline.fnv1a_32(b"a"), 0xE40C292C)
