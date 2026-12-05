@@ -18,10 +18,12 @@ Each account gets its own colour so a glance tells them apart. Known accounts
 are pinned: hashing just three emails onto a colour wheel collides too easily
 (claude@wafer.space and claude@mith.ro land 8 degrees apart). Any other
 account is hashed onto FALLBACK_COLOURS, which shares no colour with the
-pinned ones, so a new account can never pass for a known one.
+pinned ones, so a new account can never pass for a known one. The hash is
+claude-profile's (32-bit FNV-1a of the trimmed, lower-cased email, modulo 6,
+over the same palette), so an unconfigured account gets the same colour here
+as in claude-profile's other tools.
 """
 
-import hashlib
 import json
 import os
 import pathlib
@@ -36,16 +38,37 @@ PINNED_COLOURS = {
     "claude@wafer.space": 39,  # blue
     "claude@mith.ro": 208,  # orange
 }
+# claude-profile's fallback palette, in its order.
 FALLBACK_COLOURS = [141, 204, 220, 51, 170, 118]  # purple pink yellow cyan magenta lime
 
 
+def normalise(email: str) -> str:
+    return email.strip().lower()
+
+
+def fnv1a_32(data: bytes) -> int:
+    h = 0x811C9DC5
+    for byte in data:
+        h = ((h ^ byte) * 0x01000193) & 0xFFFFFFFF
+    return h
+
+
+def fallback_colour(email: str) -> int:
+    """claude-profile's fallback colour for an account with none configured.
+
+    claude-profile also steps past palette entries that a configured colour
+    already uses; that needs its config, so it is left out here. With no
+    colours configured the two always agree.
+    """
+    index = fnv1a_32(normalise(email).encode()) % len(FALLBACK_COLOURS)
+    return FALLBACK_COLOURS[index]
+
+
 def colour_for(email: str) -> int:
-    email = email.lower()
+    email = normalise(email)
     if email in PINNED_COLOURS:
         return PINNED_COLOURS[email]
-    # sha256, not hash(): Python randomises str hashes per process.
-    digest = hashlib.sha256(email.encode()).digest()
-    return FALLBACK_COLOURS[int.from_bytes(digest[:4], "big") % len(FALLBACK_COLOURS)]
+    return fallback_colour(email)
 
 
 def coloured(email: str) -> str:
