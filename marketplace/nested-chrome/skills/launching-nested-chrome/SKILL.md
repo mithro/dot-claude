@@ -20,9 +20,23 @@ mcp__claude-in-chrome__ tools. Without NAME it starts the first of
 `CLAUDE_CHROMES` (set by `claude-profile run`), else the account Chrome of
 this session's Claude account. `start` opens no page: use `navigate`.
 
+| Situation | Next call |
+|---|---|
+| no deviceId known in this session | `start`, then `select_browser` |
+| deviceId known and selected | the mcp__claude-in-chrome__ tool itself; do not run `start` again |
+| calls time out, or the browser is disconnected | `start`, then `select_browser` with the ID it prints |
+| a hook refused a call | what it says |
+| work finished | `tabs_close_mcp` for your own tabs only; leave the Chrome running |
+
+A missing account Chrome is made as a copy of the user's own Chrome profile
+signed in to that account (the user's Chrome must be closed meanwhile). The
+copy carries its website logins, saved passwords and history: say so to the
+user before the first `start` of a new Chrome. `--fresh` makes it empty
+instead; `--profile DIR` picks which of its profiles to copy (a directory name such as `Default` or `Profile 2`).
+
 Not installed (`command not found`, or the hook says so)? Stop and ask the
-user to install `claude-profile` from https://mith.ro/go-claude-profile
-(or a GitHub release of mithro/go-claude-profile). Never use another
+user to install `claude-profile` as in
+https://github.com/mithro/go-claude-profile#install. Never use another
 browser meanwhile.
 
 | Exit | Meaning | You |
@@ -36,7 +50,8 @@ browser meanwhile.
 
 | Command | Use |
 |---|---|
-| `start [NAME]` | get a working, granted Chrome (also repairs a hung or suspended one) |
+| `start [NAME] [--fresh\|--profile DIR]` | get a working, granted Chrome (also repairs a hung or suspended one) |
+| `list [--json]` | every Chrome user-data-dir on the host, with its sign-in and running browser (read only) |
 | `status [NAME]` / `check [NAME]` | what runs, deviceId, `theme: ok\|missing`, grants / revalidate and re-grant |
 | `screenshot NAME -o shot.png [--window]` | see the nested display, then Read the PNG |
 | `click NAME X Y [--window]`, `type NAME TEXT`, `key NAME ctrl+l Return` | drive Chrome's own UI (dialogs, `chrome://` pages); only NAME's windows |
@@ -45,7 +60,17 @@ browser meanwhile.
 | `setup NAME [--forget]` | show the setup pages again; `--forget` after the extension was reinstalled |
 | `x NAME -- CMD...` | run another X program on the nested display with NAME in front |
 | `doctor` | what this host's display needs, with the install line |
-| `stop NAME`, `stop-display`, `close-chrome`, `adopt DIR NAME` | **only when the user asks**: other sessions may be using them |
+| `stop NAME`, `stop-display`, `adopt DIR NAME` | **only when the user asks**: other sessions may be using them |
+
+Never `pkill chrome` (it kills the user's own browser): `claude-chrome stop
+NAME` closes one Chrome as its X button does. A Chrome running with the
+wrong setup (a purpose Chrome without its host limit, say) is refused with
+exit 1, never stopped and never duplicated: tell the user. To copy a
+profile again (the old `--refresh`), with the user's yes: `stop NAME`, move
+`~/.config/chrome-nested-NAME` aside, then `start NAME --profile DIR`.
+
+Never load localhost or LAN pages to test something: Chrome and the
+extension then ask the user for permission.
 
 ## Only the granted browser
 
@@ -54,7 +79,8 @@ this session, after `select_browser` picked it, while it still runs.
 Other connected browsers are the user's or another session's, even when
 they are the only one or are logged in to the site. A refusal says what to
 do; do that. Never work around it with another tool, browser or script.
-Subagents use the same deviceId: give it to them.
+If the user asks for another browser, say the hook refuses it and let them
+decide. Subagents use the same deviceId: give it to them.
 
 A **purpose Chrome** (configured with `purpose`, maybe a `hosts` limit) is
 for that one site or job: use it for that and nothing else, and a general
@@ -99,6 +125,9 @@ Load the colour theme once per Chrome, yourself:
    sidebar first (in its Recent view a typed path is ignored), then
    `key NAME ctrl+l`, type the theme directory `start` named, `Return`, Open.
 
+A profile that cannot take the extension: `start NAME --seed-colour`
+writes Chrome's own (muted) seed colour instead.
+
 File dialogs (Load unpacked, uploads, Save as) open inside the nested
 display only because of claude-chrome's filtered session bus. Never trigger
 one in a Chrome started any other way: it opens on the user's desktop.
@@ -114,7 +143,8 @@ Chrome yourself.
 ## Moving from nested_chrome.py (plugin 2.x)
 
 - config.json `chromes` names must equal the directory suffixes:
-  `~/.config/chrome-nested-<name>` is account Chrome `<name>`,
+  `~/.config/chrome-nested-<name>` is account Chrome `<name>` (a second
+  instance `chrome-nested-<x>-2` is the Chrome `<x>-2`),
   `~/.config/chrome-purpose-<p>` is purpose Chrome `<p>` (purpose `<p>`),
   with `hosts` identical and in the same order.
 - The Python hooks must be off: this plugin version has none, so do not run
@@ -122,7 +152,10 @@ Chrome yourself.
 - A Python-started Chrome keeps the unfiltered bus until stopped and started
   again by `claude-chrome`.
 - Going back to the Python needs `claude-chrome stop-display` first.
-- `--cdp`, `--refresh`, `--purpose` and `cdp_eval.py` are gone.
+- `--refresh` and `--purpose` are gone (see above; purpose Chromes are
+  configured). `--cdp` and `cdp_eval.py` are gone too: for in-page
+  JavaScript, including `fetch` with the site's cookies, use Claude in
+  Chrome's `javascript_tool`.
 
 The full reference: README.md of mithro/go-claude-profile, section
 "claude-chrome".
