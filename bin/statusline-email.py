@@ -20,13 +20,15 @@ tool shows an account in the same colour. That call is cached for CACHE_TTL
 seconds in $XDG_RUNTIME_DIR, keyed on the mtime of claude-profile's
 config.json, and capped at PROFILE_TIMEOUT seconds. When claude-profile is
 missing, fails, is slow, prints bad JSON or does not list the account, the
-colours below are used instead. Known accounts are pinned: hashing just three emails onto a colour wheel collides too easily
-(claude@wafer.space and claude@mith.ro land 8 degrees apart). Any other
-account is hashed onto FALLBACK_COLOURS, which shares no colour with the
-pinned ones, so a new account can never pass for a known one. The hash is
-claude-profile's (32-bit FNV-1a of the trimmed, lower-cased email, modulo 6,
-over the same palette), so an unconfigured account gets the same colour here
-as in claude-profile's other tools.
+colours below are used instead.
+
+Known accounts are pinned: hashing just three emails onto a colour wheel
+collides too easily (claude@wafer.space and claude@mith.ro land 8 degrees
+apart). Any other account is hashed onto FALLBACK_COLOURS, which shares no
+colour with the pinned ones, so a new account can never pass for a known one.
+The hash is claude-profile's (32-bit FNV-1a of the trimmed, lower-cased email,
+modulo 6, over the same palette), so an unconfigured account gets the same
+colour here as in claude-profile's other tools.
 """
 
 import json
