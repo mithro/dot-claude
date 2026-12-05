@@ -33,6 +33,8 @@ design.
   Chromes made by the Python keep working when their names equal the
   directory suffixes. See "Moving from nested_chrome.py" in the
   go-claude-profile README.
-- No CDP mode (`--cdp`), no `--refresh`; purpose Chromes are configured,
-  not created with `--purpose`.
+- No `--cdp`/`--port` and no TCP DevTools port: CDP is opt-in per Chrome
+  (`"cdp": true`) and used through `claude-chrome cdp NAME tabs|eval`.
+  No `--refresh`; purpose Chromes are configured, not created with
+  `--purpose`.
 - Going back to 2.x needs `claude-chrome stop-display` first.

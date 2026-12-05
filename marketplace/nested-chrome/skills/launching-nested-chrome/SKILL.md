@@ -140,6 +140,28 @@ limit. The hook denies it and `start` refuses its directory. Tell the user;
 with their yes, `claude-chrome stop NAME` then `start NAME`. Never relaunch
 Chrome yourself.
 
+## Page JavaScript and CDP
+
+For JavaScript in a page, including `fetch` with the site's cookies, use
+Claude in Chrome's `javascript_tool` on your granted Chrome.
+
+A Chrome the user configured with `"cdp": true` also answers
+`claude-chrome cdp NAME tabs` and
+`claude-chrome cdp NAME eval [--tab ID|--url-match REGEX] [--await] [--] EXPR`
+(`-` reads EXPR from stdin), only for a session it is granted to:
+
+- Output is JSON: `.json()` in the page returns an object, `| jq -r .`
+  gives raw text.
+- A promise needs `--await`. Without it the command fails after the
+  expression has already run, so a rerun repeats its side effects (a POST,
+  say).
+- Several tabs and no `--tab`/`--url-match`: refused; pick one.
+- `--` before an expression that starts with `-`.
+- One caller at a time; others wait up to their `--timeout` (30 s).
+- Sites see a CDP Chrome as automated (`navigator.webdriver` is true): keep
+  logins you care about in a Chrome without CDP.
+- There is no DevTools port, so no Playwright or puppeteer attach.
+
 ## Moving from nested_chrome.py (plugin 2.x)
 
 - config.json `chromes` names must equal the directory suffixes:
@@ -153,9 +175,9 @@ Chrome yourself.
   again by `claude-chrome`.
 - Going back to the Python needs `claude-chrome stop-display` first.
 - `--refresh` and `--purpose` are gone (see above; purpose Chromes are
-  configured). `--cdp` and `cdp_eval.py` are gone too: for in-page
-  JavaScript, including `fetch` with the site's cookies, use Claude in
-  Chrome's `javascript_tool`.
+  configured). `--cdp`, `--port` and `cdp_eval.py` are gone: see "Page
+  JavaScript and CDP". A Python `chrome-nested-<slug>-cdp` becomes Chrome
+  `<slug>-cdp` with `"cdp": true`; a running one is refused until stopped.
 
 The full reference: README.md of mithro/go-claude-profile, section
 "claude-chrome".
