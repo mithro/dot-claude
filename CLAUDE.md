@@ -14,7 +14,7 @@ claude plugin marketplace add mithro/dot-claude
 - `marketplace/` — Plugin source directories
 - `settings.json` — Permission allow rules and machine-specific config
 - `GitHub.md` — Reference: GitHub repository setup commands (also available as `github-setup` skill)
-- `bin/statusline-email.py` — Status line (account in its claude-profile colour, then the cwd); installed by copying to `~/.claude/bin/`; tests: `uv run --no-project bin/test_statusline_email.py`
+- `bin/statusline-email.py` — Status line (account in its claude-profile colour, then the cwd); `~/.claude` is itself a checkout of this repo and `settings.json` runs `~/.claude/bin/statusline-email.py` in place, so it updates by pulling, not copying; tests: `uv run --no-project bin/test_statusline_email.py`
 
 ### Plugins
 
