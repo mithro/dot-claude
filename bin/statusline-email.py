@@ -35,6 +35,7 @@ import json
 import os
 import pathlib
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -79,6 +80,14 @@ def fallback_colour(email: str) -> int:
 PROFILE_TIMEOUT = 0.3
 CACHE_TTL = 30.0
 CACHE_NAME = "statusline-email-colours.json"
+# A real cache is a few hundred bytes; anything bigger is not ours.
+CACHE_MAX_BYTES = 64 * 1024
+
+
+def valid_xterm(value: object) -> bool:
+    """An xterm-256 colour as claude-profile gives one: an int from 16 to 255."""
+    # bool is an int subclass; true is not a colour.
+    return isinstance(value, int) and not isinstance(value, bool) and 16 <= value <= 255
 
 
 def profile_config_file() -> pathlib.Path:
@@ -112,13 +121,7 @@ def parse_profile_list(output: str) -> dict[str, int]:
         email = entry.get("email")
         colour = entry.get("color")
         xterm = colour.get("xterm") if isinstance(colour, dict) else None
-        # bool is an int subclass; true is not a colour.
-        if (
-            isinstance(email, str)
-            and isinstance(xterm, int)
-            and not isinstance(xterm, bool)
-            and 0 <= xterm <= 255
-        ):
+        if isinstance(email, str) and valid_xterm(xterm):
             colours[normalise(email)] = xterm
     return colours
 
@@ -171,10 +174,38 @@ def run_claude_profile() -> dict[str, int]:
     return parse_profile_list(output)
 
 
-def read_cache(path: pathlib.Path, mtime: int | None, now: float) -> dict[str, int] | None:
+def read_cache_bytes(path: pathlib.Path) -> bytes | None:
+    """The cache file's bytes, if it is a small regular file of ours.
+
+    O_NOFOLLOW refuses a symlink; O_NONBLOCK keeps a FIFO from hanging us.
+    """
     try:
-        cached = json.loads(path.read_text())
-    except (OSError, ValueError):
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if (
+            not stat.S_ISREG(st.st_mode)
+            or st.st_uid != os.getuid()
+            or st.st_size > CACHE_MAX_BYTES
+        ):
+            return None
+        data = os.read(fd, CACHE_MAX_BYTES + 1)
+        return data if len(data) <= CACHE_MAX_BYTES else None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def read_cache(path: pathlib.Path, mtime: int | None, now: float) -> dict[str, int] | None:
+    data = read_cache_bytes(path)
+    if data is None:
+        return None
+    try:
+        cached = json.loads(data)
+    except ValueError:  # Includes UnicodeDecodeError.
         return None
     if not isinstance(cached, dict) or cached.get("config_mtime") != mtime:
         return None
@@ -184,11 +215,7 @@ def read_cache(path: pathlib.Path, mtime: int | None, now: float) -> dict[str, i
         return None
     if not 0 <= now - written < CACHE_TTL:
         return None
-    return {
-        k: v
-        for k, v in colours.items()
-        if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)
-    }
+    return {k: v for k, v in colours.items() if isinstance(k, str) and valid_xterm(v)}
 
 
 def write_cache(path: pathlib.Path, mtime: int | None, now: float, colours: dict[str, int]) -> None:

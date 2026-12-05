@@ -203,6 +203,7 @@ class FallbackPathTest(ProfileTestCase):
             {"account_details": [{"email": "me@example.com", "color": {"xterm": "35"}}]},
             {"account_details": [{"email": "me@example.com", "color": {"xterm": True}}]},
             {"account_details": [{"email": "me@example.com", "color": {"xterm": 300}}]},
+            {"account_details": [{"email": "me@example.com", "color": {"xterm": 5}}]},
         ):
             with self.subTest(output=output):
                 self.cache().unlink(missing_ok=True)
@@ -306,6 +307,62 @@ class CacheTest(ProfileTestCase):
         self.addCleanup(self.runtime.chmod, 0o700)
         self.assertEqual(statusline.colour_for("me@example.com"), 35)
         self.assertEqual(list(self.runtime.iterdir()), [])
+
+    def fresh_cache_text(self, colours) -> str:
+        return json.dumps(
+            {"config_mtime": self.config.stat().st_mtime_ns, "written": time.time(), "colours": colours}
+        )
+
+    def test_fresh_cache_is_used(self):
+        # The baseline the hardening tests below depart from.
+        self.fake_profile()
+        self.cache().write_text(self.fresh_cache_text({"me@example.com": 99}))
+        self.assertEqual(statusline.colour_for("me@example.com"), 99)
+        self.assertEqual(self.call_count(), 0)
+
+    def test_symlinked_cache_is_ignored(self):
+        self.fake_profile()
+        elsewhere = self.root / "elsewhere.json"
+        elsewhere.write_text(self.fresh_cache_text({"me@example.com": 99}))
+        self.cache().symlink_to(elsewhere)
+        self.assertEqual(statusline.colour_for("me@example.com"), 35)
+        self.assertEqual(self.call_count(), 1)
+
+    def test_fifo_cache_does_not_block(self):
+        self.fake_profile()
+        os.mkfifo(self.cache())
+
+        def hung(signum, frame):
+            raise AssertionError("read_cache blocked on a FIFO")
+
+        old = signal.signal(signal.SIGALRM, hung)
+        self.addCleanup(signal.signal, signal.SIGALRM, old)
+        signal.alarm(2)
+        try:
+            self.assertEqual(statusline.colour_for("me@example.com"), 35)
+        finally:
+            signal.alarm(0)
+
+    def test_cache_owned_by_someone_else_is_ignored(self):
+        self.fake_profile()
+        self.cache().write_text(self.fresh_cache_text({"me@example.com": 99}))
+        with mock.patch.object(statusline.os, "getuid", return_value=os.getuid() + 1):
+            self.assertEqual(statusline.colour_for("me@example.com"), 35)
+        self.assertEqual(self.call_count(), 1)
+
+    def test_oversized_cache_is_ignored(self):
+        self.fake_profile()
+        text = self.fresh_cache_text({"me@example.com": 99})
+        self.cache().write_text(text + " " * statusline.CACHE_MAX_BYTES)
+        self.assertEqual(statusline.colour_for("me@example.com"), 35)
+        self.assertEqual(self.call_count(), 1)
+
+    def test_cached_colour_out_of_range_is_ignored(self):
+        self.fake_profile()
+        for bad in (5, 300, -1, True, "99"):
+            with self.subTest(bad=bad):
+                self.cache().write_text(self.fresh_cache_text({"me@example.com": bad}))
+                self.assertEqual(statusline.colour_for("me@example.com"), 170)
 
     def temp_cache(self) -> pathlib.Path:
         return self.runtime / f".{statusline.CACHE_NAME}.{os.getpid()}"
