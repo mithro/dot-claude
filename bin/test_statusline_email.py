@@ -307,6 +307,26 @@ class CacheTest(ProfileTestCase):
         self.assertEqual(statusline.colour_for("me@example.com"), 35)
         self.assertEqual(list(self.runtime.iterdir()), [])
 
+    def temp_cache(self) -> pathlib.Path:
+        return self.runtime / f".{statusline.CACHE_NAME}.{os.getpid()}"
+
+    def test_write_does_not_follow_symlinked_temp(self):
+        self.fake_profile()
+        victim = self.root / "victim"
+        victim.write_text("keep me")
+        self.temp_cache().symlink_to(victim)
+        self.assertEqual(statusline.colour_for("me@example.com"), 35)
+        self.assertEqual(victim.read_text(), "keep me")
+        self.assertTrue(self.temp_cache().is_symlink())
+        self.assertFalse(self.cache().exists())
+
+    def test_write_skips_when_temp_exists(self):
+        self.fake_profile()
+        self.temp_cache().write_text("someone else's")
+        self.assertEqual(statusline.colour_for("me@example.com"), 35)
+        self.assertEqual(self.temp_cache().read_text(), "someone else's")
+        self.assertFalse(self.cache().exists())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

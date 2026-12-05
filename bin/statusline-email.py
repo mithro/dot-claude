@@ -194,7 +194,12 @@ def read_cache(path: pathlib.Path, mtime: int | None, now: float) -> dict[str, i
 def write_cache(path: pathlib.Path, mtime: int | None, now: float, colours: dict[str, int]) -> None:
     tmp = path.with_name(f".{path.name}.{os.getpid()}")
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        # O_EXCL|O_NOFOLLOW: never write through a planted symlink or into a
+        # file that is not ours. If the name is taken, skip this write.
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        return
+    try:
         with os.fdopen(fd, "w") as f:
             json.dump({"config_mtime": mtime, "written": now, "colours": colours}, f)
         os.replace(tmp, path)
