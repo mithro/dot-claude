@@ -88,9 +88,25 @@ Run it:
 uv run --with pytest --with playwright --with websockets pytest tests/
 ```
 
-`workdir` keeps `chrome.log` and `portal.log`; read them when a test fails to
-start. Point pytest's `--basetemp` at a project directory if temporary files
-must stay out of `/tmp`.
+- **Importing the harness.** Copy `scripts/chromeext_harness.py` beside the
+  tests (`tests/chromeext_harness.py`) and commit it; pytest's default import
+  mode then finds `from chromeext_harness import launch`.
+- **Logs.** `workdir` keeps `chrome.log` and `portal.log`; read them when a
+  test fails to start.
+- **Temporary files.** pytest puts `tmp_path_factory` directories under the
+  system temporary directory. To keep them in the project:
+  `pytest --basetemp=tmp/pytest -p no:cacheprovider` (pytest empties that
+  directory at the start of each run).
+- **`chrome.extensions` is a snapshot** from the moment of loading. To assert
+  that nothing went wrong *during* the tests, ask again at the end, from the
+  `chrome://extensions` tab:
+
+  ```python
+  tab = next(p for p in context.pages if p.url.startswith("chrome://extensions"))
+  infos = tab.evaluate("chrome.developerPrivate.getExtensionsInfo({includeDisabled: true})")
+  mine = next(i for i in infos if i["id"] == chrome.extension_id)
+  assert mine["manifestErrors"] == [] and mine["runtimeErrors"] == []
+  ```
 
 ## Testing without the real site or an account
 
@@ -100,7 +116,7 @@ must stay out of `/tmp`.
 | A content script that matches a real site (`https://www.youtube.com/*`) | Answer the real URL from the test: `page.route("https://www.youtube.com/**", lambda r: r.fulfill(content_type="text/html", body=SAVED_HTML))`. Chrome injects by URL, so the script runs on your saved copy and nothing leaves the machine |
 | Realistic markup | Save the page once, by hand, trim it, remove anything personal, commit it as a fixture. Real addresses and tokens stay out of the repository (`@example.com`) |
 | `chrome.storage`, alarms, messaging in the worker | Open any extension page (`chrome-extension://ID/manifest.json` works) and call `chrome.*` from it. An idle service worker has been stopped and is not there to ask |
-| `chrome.storage.sync` | Works unsigned-in; it just stays local |
+| `chrome.storage.sync` | Works in the harness Chrome (not signed in, `--disable-sync`); it just stays local |
 | `chrome.identity`, a site's private API, anything behind a login | Fake it at the boundary (one function that returns the token or the data) and test both sides of the boundary. Leave the real round trip to a manual check |
 | A redirect or block rule (declarativeNetRequest) | Assert on what reached the network, below |
 
@@ -122,6 +138,21 @@ page.on('response', res => {
 const response = await page.goto(url, { waitUntil: 'commit' });
 const landed = response.url();   // not page.url(): the target may redirect again
 ```
+
+### Proving a block rule is what blocked it
+
+With no network, a fetch fails anyway. Show that it is the rule (this passed
+on Chrome 158; declarativeNetRequest rules are applied before Playwright's
+`route` sees a request):
+
+- answer the blocked host from the test with `page.route`, and assert the
+  handler was **never called**;
+- the request fails with `net::ERR_BLOCKED_BY_CLIENT` (`page.on("requestfailed")`,
+  `request.failure`);
+- a control host, routed the same way, succeeds;
+- strongest: turn the ruleset off from an extension page
+  (`chrome.declarativeNetRequest.updateEnabledRulesets({disableRulesetIds: [...]})`),
+  see the same fetch succeed, and turn it back on.
 
 ## CI
 

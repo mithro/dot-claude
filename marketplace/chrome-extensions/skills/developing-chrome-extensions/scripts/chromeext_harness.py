@@ -29,6 +29,7 @@ Command line:
     chromeext_harness.py run EXT_DIR       # prints one JSON line, serves until SIGTERM
     chromeext_harness.py check EXT_DIR     # load, print the JSON line, exit 0/1
     chromeext_harness.py reload PORT ID    # after editing the extension
+    chromeext_harness.py open PORT URL     # a new tab, e.g. chrome-extension://ID/options.html
     chromeext_harness.py eval PORT EXPR [--url-match REGEX]
     chromeext_harness.py flags EXT_DIR     # show that --load-extension is ignored
 """
@@ -339,7 +340,11 @@ def main() -> int:
     sub = commands.add_parser("reload", help="reload the unpacked extension after an edit")
     sub.add_argument("port", type=int, help="the port a `run` printed")
     sub.add_argument("extension_id")
-    sub = commands.add_parser("eval", help="evaluate JavaScript in one tab; prints JSON")
+    sub = commands.add_parser("open", help="open URL in a new tab (extension pages included)")
+    sub.add_argument("port", type=int, help="the port a `run` printed")
+    sub.add_argument("url")
+    sub = commands.add_parser("eval", help="evaluate JavaScript in one tab, awaiting a promise; "
+                                           "prints the value as JSON")
     sub.add_argument("port", type=int, help="the port a `run` printed")
     sub.add_argument("expression")
     sub.add_argument("--url-match", default="^chrome://extensions", metavar="REGEX")
@@ -353,6 +358,11 @@ def main() -> int:
             page.evaluate(f"chrome.developerPrivate.reload({json.dumps(args.extension_id)}, "
                           "{failQuietly: false})")
             print(json.dumps([e for e in page.evaluate(LIST_EXTENSIONS) if e["id"] == args.extension_id]))
+        elif args.command == "open":
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{args.port}/json/new?{args.url}", method="PUT")
+            with urllib.request.urlopen(request) as fh:
+                print(json.load(fh)["url"])
         elif args.command == "eval":
             print(json.dumps(find_page(args.port, args.url_match).evaluate(args.expression)))
         elif args.command == "flags":

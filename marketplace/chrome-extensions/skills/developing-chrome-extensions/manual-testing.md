@@ -26,12 +26,18 @@ uv run --script $H run EXT_DIR --workdir tmp/chrome > tmp/chrome.json &
 | To | Do |
 |---|---|
 | Pick up an edit | `uv run --script $H reload PORT ID`, then reload the pages it runs on. The ID and storage survive a reload; the extension's own open pages are closed by it, so open them again |
-| Run JavaScript in a tab | `uv run --script $H eval PORT 'EXPR' --url-match REGEX` (default tab: `chrome://extensions`) |
-| Use `chrome.*` as the extension | Open `chrome-extension://ID/manifest.json` (or the options page) and evaluate there |
+| Open a page | `uv run --script $H open PORT URL`: the options page, the popup's HTML file, a test page |
+| Run JavaScript in a tab | `uv run --script $H eval PORT 'EXPR' --url-match REGEX` (default tab: `chrome://extensions`). A promise is awaited; the value is printed as JSON |
+| Use `chrome.*` as the extension | `open PORT chrome-extension://ID/manifest.json` (or the options page), then `eval ... --url-match '^chrome-extension://ID/'` |
+| Show a content script on a site you cannot reach | Attach Playwright with `connect_over_cdp(cdp_http)` and `route` the site's URL to a saved copy, as in the tests |
 | See errors Chrome recorded | `eval PORT 'chrome.developerPrivate.getExtensionsInfo().then(x => x.find(e => e.id === "ID"))'` and read `manifestErrors`, `runtimeErrors` |
 | Look at it | Attach Playwright with `connect_over_cdp(cdp_http)` and `page.screenshot(path=...)`; then read the PNG |
 | Watch the service worker console | Playwright: `context.service_workers` (pick yours by ID: Chrome's built-in extensions are listed too), `worker.on("console", ...)`. After a reload it is a new worker: fetch it again |
 | Stop | `kill HARNESS_PID` (from the JSON). Everything it started goes with it |
+
+A popup opened as a tab is not quite the popup: `chrome.tabs.query({active:
+true, currentWindow: true})` then returns the popup's own tab. Keep that in
+mind when a bug is about "the current tab".
 
 Limits: the profile has no logins and uses `--password-store=basic`, so it is
 for pages you can serve or fake. `navigator.webdriver` is `true` in a Chrome
@@ -145,6 +151,18 @@ you never load, reload or inspect anything in the user's browser yourself.
   extension ID and empty storage, unless the manifest has a `key`.
 - Batch changes. A request to reload after each fix is the pattern users
   refuse.
+- **When the source folder is already loaded in the user's Chrome**, your
+  edits are live there: popup and options files are read on every open,
+  content scripts on every page load, and only the manifest and the service
+  worker wait for a reload. Work in a git worktree or a copy, verify there,
+  and bring the change over when it is done. (A copy has a different path, so
+  a different ID and empty storage unless the manifest has a `key`.) The
+  harness also makes Chrome write `_metadata/` into the folder it loads.
+- A bug that only happens in the user's profile (their data, their other
+  extensions, a managed work profile) may not reproduce in an empty one. Try
+  the likely differences first: empty storage on first run, a permission the
+  first profile was granted, many windows, tabs restored but never loaded.
+  If it still does not reproduce, say so plainly rather than guessing.
 - A check that depends on the user doing something in their browser tends not
   to happen at all (one install step sat undone for two months). If a result
   matters, find a way to get it from A or B.

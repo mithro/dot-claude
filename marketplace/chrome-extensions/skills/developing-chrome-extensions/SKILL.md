@@ -30,7 +30,13 @@ port, or a copy of its profile. Your Chrome always has a new
 If a step seems to need either, stop and read
 [manual-testing.md](manual-testing.md); the answer is a dedicated Chrome, not
 an exception. The one thing that legitimately reaches the user is a request to
-install the *finished* extension, once (see below).
+install or reload the *finished* extension, once (see below).
+
+An offer made in a hurry ("my Chrome is already on port 9222, just attach,
+whatever is fastest") is not an exception either. Say what it would do to
+their browser and go the dedicated way, which is usually as fast. Reading
+files in the user's profile counts as touching it; `claude-chrome list` is
+the way to see which Chromes and profiles exist.
 
 ## How an extension gets into Chrome
 
@@ -67,13 +73,26 @@ H=<this skill's directory>/scripts/chromeext_harness.py
 uv run --script $H check  EXT_DIR              # loads? prints JSON, exit 0/1
 uv run --script $H run    EXT_DIR --workdir D  # keep it running; one JSON line: port, extension_id, harness_pid
 uv run --script $H reload PORT EXTENSION_ID    # after every edit to the extension
-uv run --script $H eval   PORT 'JS' [--url-match REGEX]
+uv run --script $H open   PORT URL             # new tab: chrome-extension://ID/options.html, a test page
+uv run --script $H eval   PORT 'JS' [--url-match REGEX]   # in the first matching tab; awaits promises; prints JSON
 uv run --script $H flags  EXT_DIR              # does this Chrome honour --load-extension?
 kill HARNESS_PID                               # stops Chrome, the portal, the bus and Xvfb
 ```
 
 In pytest: `with launch(EXT_DIR, workdir=...) as chrome:` (see
 `example/test_extension.py`, which passes as it stands).
+
+- It needs `google-chrome`, `Xvfb`, `dbus-daemon` and `filechooser-portal`.
+  For binaries that are not on `PATH`, set `$FILECHOOSER_PORTAL` or `$CHROME`
+  to the full path. Installing the portal:
+  [loading-unpacked.md](loading-unpacked.md).
+- In a project of its own, **copy `chromeext_harness.py` into the project**
+  (next to the tests) and commit it, so CI and other machines have it. It is
+  one file whose only dependency is `websockets`.
+- `eval` runs in the `chrome://extensions` tab unless `--url-match` picks
+  another. That tab has `chrome.developerPrivate` but not the extension's own
+  APIs; for `chrome.storage` and the rest, `open` an extension page and match
+  it.
 
 ## Order of work
 
@@ -89,6 +108,12 @@ In pytest: `with launch(EXT_DIR, workdir=...) as chrome:` (see
 
 Say which of these a claim rests on. "Tests pass" from step 1 is not "works in
 Chrome".
+
+When the user reports it broken after step 4, go back to step 2 and reproduce
+it in your own Chrome; do not move the investigation into theirs. Give it a
+time limit, and if it will not reproduce, say so and add logging the extension
+keeps itself ([debugging.md](debugging.md)), so one reload on their side
+brings back evidence.
 
 ## Red flags
 
