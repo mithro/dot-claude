@@ -16,6 +16,7 @@ import io
 import json
 import os
 import pathlib
+import signal
 import tempfile
 import time
 import unittest
@@ -218,6 +219,27 @@ class FallbackPathTest(ProfileTestCase):
         start = time.monotonic()
         self.assert_falls_back()
         self.assertLess(time.monotonic() - start, 2.0)
+
+    def test_escaped_child_holding_pipe(self):
+        # A child in its own session survives the process-group kill and keeps
+        # stdout open; we must not wait for it.
+        pidfile = self.root / "escaped.pid"
+        self.fake_profile(body=f'/usr/bin/setsid /bin/sleep 3 & echo $! > "{pidfile}"; /bin/sleep 3')
+        self.addCleanup(self.kill_pid_in, pidfile)
+        start = time.monotonic()
+        self.assert_falls_back()
+        self.assertLess(time.monotonic() - start, 2.0)
+
+    def kill_pid_in(self, pidfile: pathlib.Path):
+        with contextlib.suppress(OSError, ValueError):
+            os.kill(int(pidfile.read_text()), signal.SIGKILL)
+
+    def test_not_utf8_is_cached_as_failure(self):
+        self.fake_profile(output=None)
+        self.output.write_bytes(b'{"account_details": "\xff\xfe"}')
+        self.assert_falls_back()
+        self.assertEqual(json.loads(self.cache().read_text())["colours"], {})
+        self.assertEqual(self.call_count(), 1)
 
     def test_internal_error_does_not_escape(self):
         with mock.patch.object(statusline, "profile_colours", side_effect=RuntimeError("bug")):

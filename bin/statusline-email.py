@@ -123,6 +123,26 @@ def parse_profile_list(output: str) -> dict[str, int]:
     return colours
 
 
+def stop(proc: subprocess.Popen) -> None:
+    """Kill claude-profile's process group without waiting on its pipe.
+
+    A child that left the group may still hold stdout open, so close our end
+    rather than read to EOF, and reap claude-profile itself with a bound.
+    """
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    try:
+        proc.stdout.close()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=PROFILE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def run_claude_profile() -> dict[str, int]:
     """Ask claude-profile; {} when it is missing, fails, is slow or talks nonsense."""
     try:
@@ -141,11 +161,10 @@ def run_claude_profile() -> dict[str, int]:
     try:
         output, _ = proc.communicate(timeout=PROFILE_TIMEOUT)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            pass
-        proc.communicate()
+        stop(proc)
+        return {}
+    except ValueError:  # UnicodeDecodeError: output that is not UTF-8.
+        stop(proc)
         return {}
     if proc.returncode != 0:
         return {}
