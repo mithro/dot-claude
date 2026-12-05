@@ -16,7 +16,8 @@ import pytest
 HOOKS = os.path.dirname(os.path.abspath(__file__))
 GUARD = os.path.join(HOOKS, "guard.sh")
 SID = "11111111-2222-3333-4444-555555555555"
-INSTALL_URL = "https://mith.ro/go-claude-profile"
+INSTALL_URL = "https://github.com/mithro/go-claude-profile#install"
+PREFERRED = "/usr/bin/claude-chrome"
 
 
 def hooks_json():
@@ -30,11 +31,21 @@ def commands_for(event, tool):
             if re.fullmatch(entry["matcher"], tool) for h in entry["hooks"]]
 
 
-def run(event_name, env, tool="mcp__claude-in-chrome__navigate"):
+def run(event_name, env, tool="mcp__claude-in-chrome__navigate", guard=GUARD):
     ev = {"hook_event_name": event_name, "session_id": SID, "tool_name": tool,
           "tool_input": {"url": "https://example.com"}}
-    return subprocess.run(["/bin/sh", GUARD, event_name], input=json.dumps(ev),
+    return subprocess.run(["/bin/sh", str(guard), event_name], input=json.dumps(ev),
                           env=env, capture_output=True, text=True, timeout=30)
+
+
+def guard_preferring(tmp_path, preferred):
+    """guard.sh with its preferred /usr/bin/claude-chrome replaced by PREFERRED,
+    so the tests do not depend on what this host has installed."""
+    text = open(GUARD).read()
+    assert text.count(PREFERRED) == 2
+    copy = tmp_path / "guard.sh"
+    copy.write_text(text.replace(PREFERRED, str(preferred)))
+    return copy
 
 
 def expected(event):
@@ -89,12 +100,12 @@ def stub(tmp_path):
     script.write_text(f'#!/bin/sh\necho "$@" > "{log}.args"\n/bin/cat > "{log}.stdin"\n'
                       'echo \'{"from":"stub"}\'\nexit "${STUB_EXIT:-0}"\n')
     script.chmod(0o755)
-    return bindir, log
+    return bindir, log, guard_preferring(tmp_path, tmp_path / "nonexistent")
 
 
 def test_runs_claude_chrome_guard_with_the_event(stub):
-    bindir, log = stub
-    r = run("PreToolUse", {"PATH": str(bindir)})
+    bindir, log, guard = stub
+    r = run("PreToolUse", {"PATH": str(bindir)}, guard=guard)
     assert r.returncode == 0
     assert r.stdout == '{"from":"stub"}\n'
     assert open(f"{log}.args").read() == "guard\n"
@@ -103,20 +114,37 @@ def test_runs_claude_chrome_guard_with_the_event(stub):
 
 def test_guard_failure_keeps_its_exit_status(stub):
     """claude-chrome guard exits 1 on a bug; onFailure: block needs to see it."""
-    bindir, _ = stub
-    r = run("PreToolUse", {"PATH": str(bindir), "STUB_EXIT": "1"})
+    bindir, _, guard = stub
+    r = run("PreToolUse", {"PATH": str(bindir), "STUB_EXIT": "1"}, guard=guard)
     assert r.returncode == 1
+
+
+def test_prefers_usr_bin_over_path(stub, tmp_path):
+    bindir, log, _ = stub
+    preferred = tmp_path / "preferred"
+    preferred.write_text('#!/bin/sh\necho "{\\"from\\":\\"preferred $1\\"}"\n')
+    preferred.chmod(0o755)
+    r = run("PreToolUse", {"PATH": str(bindir)}, guard=guard_preferring(tmp_path, preferred))
+    assert json.loads(r.stdout) == {"from": "preferred guard"}
+    assert not os.path.exists(f"{log}.args")
+
+
+def test_hint_is_safe_inside_json():
+    hint = re.search(r"^hint='([^']*)'$", open(GUARD).read(), re.MULTILINE).group(1)
+    assert '"' not in hint and "\\" not in hint
+    assert INSTALL_URL in hint
 
 
 @pytest.fixture
 def no_binary(tmp_path):
     empty = tmp_path / "empty"
     empty.mkdir()
-    return {"PATH": str(empty)}
+    guard = guard_preferring(tmp_path, tmp_path / "nonexistent")
+    return lambda event, **kw: run(event, {"PATH": str(empty)}, guard=guard, **kw)
 
 
 def test_missing_binary_denies_with_install_hint(no_binary):
-    r = run("PreToolUse", no_binary)
+    r = no_binary("PreToolUse")
     assert r.returncode == 0
     out = json.loads(r.stdout)["hookSpecificOutput"]
     assert out["hookEventName"] == "PreToolUse"
@@ -126,12 +154,12 @@ def test_missing_binary_denies_with_install_hint(no_binary):
 
 
 def test_missing_binary_denies_playwright_too(no_binary):
-    r = run("PreToolUse", no_binary, tool="mcp__playwright__browser_navigate")
+    r = no_binary("PreToolUse", tool="mcp__playwright__browser_navigate")
     assert json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 def test_missing_binary_tells_the_model_at_session_start(no_binary):
-    r = run("SessionStart", no_binary)
+    r = no_binary("SessionStart")
     assert r.returncode == 0
     out = json.loads(r.stdout)["hookSpecificOutput"]
     assert out["hookEventName"] == "SessionStart"
@@ -139,7 +167,7 @@ def test_missing_binary_tells_the_model_at_session_start(no_binary):
 
 
 def test_missing_binary_after_select_is_a_visible_error(no_binary):
-    r = run("PostToolUse", no_binary)
+    r = no_binary("PostToolUse")
     assert r.returncode == 1
     assert INSTALL_URL in r.stderr
     assert r.stdout == ""
@@ -160,12 +188,14 @@ def real(tmp_path):
     runtime = tmp_path / "run"
     home.mkdir()
     runtime.mkdir(mode=0o700)
-    return {"PATH": f"{bindir}:/usr/bin:/bin", "HOME": str(home), "XDG_RUNTIME_DIR": str(runtime),
-            "XDG_CONFIG_HOME": str(home / ".config")}
+    env = {"PATH": f"{bindir}:/usr/bin:/bin", "HOME": str(home), "XDG_RUNTIME_DIR": str(runtime),
+           "XDG_CONFIG_HOME": str(home / ".config")}
+    guard = guard_preferring(tmp_path, bindir / "claude-chrome")
+    return lambda event: run(event, env, guard=guard)
 
 
 def test_real_guard_denies_without_a_grant(real):
-    r = run("PreToolUse", real)
+    r = real("PreToolUse")
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)["hookSpecificOutput"]
     assert out["permissionDecision"] == "deny"
@@ -173,6 +203,6 @@ def test_real_guard_denies_without_a_grant(real):
 
 
 def test_real_guard_session_start(real):
-    r = run("SessionStart", real)
+    r = real("SessionStart")
     assert r.returncode == 0, r.stderr
     assert r.stdout == ""
