@@ -252,8 +252,8 @@
     },
     {
       "name": "nested-chrome",
-      "description": "Private agent Chrome in a nested Xephyr display \u2014 the launching-nested-chrome skill plus nested_chrome.py (copy the Claude account's Chrome profile, no sync, two-way clipboard bridge, CDP) and cdp_eval.py",
-      "version": "1.0.0",
+      "description": "Agent Chromes on a nested display through the claude-chrome binary (claude-profile package) \u2014 the launching-nested-chrome skill and a hook (claude-chrome guard) that keeps browser tools in the Chrome granted to the session",
+      "version": "3.0.0",
       "source": "./marketplace/nested-chrome",
       "category": "productivity"
     },
