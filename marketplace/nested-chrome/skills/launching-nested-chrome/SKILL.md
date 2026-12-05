@@ -1,116 +1,128 @@
 ---
 name: launching-nested-chrome
-description: Use when a website must be driven with the Claude in Chrome tools and no deviceId for this session is known yet, no browser is connected, several are connected and it is unclear which to select, a browser call was refused by a hook, or the selected browser stopped responding (timeouts, disconnected, not in list_connected_browsers). Linux desktops only.
+description: Use when a website must be driven with the Claude in Chrome tools and no deviceId for this session is known yet, no browser is connected, several are connected and it is unclear which to select, a browser call was refused by a hook, the selected browser stopped responding (timeouts, disconnected, not in list_connected_browsers), or claude-chrome printed NEEDS USER. Linux only.
 ---
 
-# Getting a nested Chrome
+# Getting an agent Chrome
 
-Agents share Chromes that are like the user's normal one (a copy of the Claude
-account's profile) but never disturb it: they run in a nested X display, so
-no window, tab or "is debugging this browser" bar appears where the user is
-working or typing. This skill answers one question: **which deviceId should
-this session use?**
+Agents use their own Chromes, run by `claude-chrome` (from the
+`claude-profile` package), on a nested display where nothing they do
+reaches the user's desktop. This skill answers: **which deviceId should this
+session use?**
 
 ```bash
-uv run python -I <this skill dir>/nested_chrome.py start
+claude-chrome start [NAME]
 ```
 
-It ends with `deviceId=<id>`, proven to work (3 to 45 s). Pass that to
-`mcp__claude-in-chrome__select_browser`. Then work with the normal
-mcp__claude-in-chrome__ tools.
+It ends with `deviceId=<id>`, validated. Pass that to
+`mcp__claude-in-chrome__select_browser`, then use the normal
+mcp__claude-in-chrome__ tools. Without NAME it starts the first of
+`CLAUDE_CHROMES` (set by `claude-profile run`), else the account Chrome of
+this session's Claude account. `start` opens no page: use `navigate`.
 
-## When to run `start`
+Not installed (`command not found`, or the hook says so)? Stop and ask the
+user to install `claude-profile` from https://mith.ro/go-claude-profile
+(or a GitHub release of mithro/go-claude-profile). Never use another
+browser meanwhile.
 
-| Situation | Next call |
+| Exit | Meaning | You |
+|---|---|---|
+| 0 | ready, granted to this session | `select_browser` with the printed ID |
+| 1 | refused | the message names the fix; do it if it is yours, else tell the user |
+| 2 | `NEEDS USER` | the setup steps below |
+| 64 | usage error | fix the command |
+
+## Commands
+
+| Command | Use |
 |---|---|
-| No deviceId known in this session | `start`, then `select_browser` |
-| deviceId known, any page to open, read or click | the mcp__claude-in-chrome__ tool itself |
-| Calls on the deviceId time out, or it is disconnected | `start`, then `select_browser` with the ID it prints |
-| A hook refused a call | what it says: `select_browser`, or `start` and then `select_browser` |
-| Work finished | `tabs_close_mcp` for your own tabs; Chrome and the display stay running |
+| `start [NAME]` | get a working, granted Chrome (also repairs a hung or suspended one) |
+| `status [NAME]` / `check [NAME]` | what runs, deviceId, `theme: ok\|missing`, grants / revalidate and re-grant |
+| `screenshot NAME -o shot.png [--window]` | see the nested display, then Read the PNG |
+| `click NAME X Y [--window]`, `type NAME TEXT`, `key NAME ctrl+l Return` | drive Chrome's own UI (dialogs, `chrome://` pages); only NAME's windows |
+| `windows NAME [--all]` | NAME's windows, topmost first, with geometry |
+| `release NAME` | driving refused because a key or button is held, or Caps Lock is on |
+| `setup NAME [--forget]` | show the setup pages again; `--forget` after the extension was reinstalled |
+| `x NAME -- CMD...` | run another X program on the nested display with NAME in front |
+| `doctor` | what this host's display needs, with the install line |
+| `stop NAME`, `stop-display`, `close-chrome`, `adopt DIR NAME` | **only when the user asks**: other sessions may be using them |
 
-`start` takes no URL. Open pages with `navigate`.
+## Only the granted browser
 
-## Which kind
+The hook allows Claude in Chrome calls only on a Chrome `start` granted to
+this session, after `select_browser` picked it, while it still runs.
+Other connected browsers are the user's or another session's, even when
+they are the only one or are logged in to the site. A refusal says what to
+do; do that. Never work around it with another tool, browser or script.
+Subagents use the same deviceId: give it to them.
 
-- **General purpose** (plain `start`): a copy of the user's profile. The default.
-- **Single purpose** (`start --purpose <name>`): a separate profile that holds
-  only the logins of one site or job, e.g. `discord`. `status` lists them as
-  `chrome-purpose-<name>`. If the task is about what one is named after, use it
-  and never a general one; use it for nothing else. A task that needs both runs
-  `start` again, with or without `--purpose`, and selects the ID it prints.
-- `ERR_PROXY_CONNECTION_FAILED` there means that the site is outside the profile's
-  hosts: use the general one for it, or ask the user to add it.
-- Create a single-purpose profile (`--purpose <name> --fresh`) only when the user
-  asks for one. Never `stop` one unasked: its logins exist nowhere else.
+A **purpose Chrome** (configured with `purpose`, maybe a `hosts` limit) is
+for that one site or job: use it for that and nothing else, and a general
+account Chrome for everything else. `ERR_PROXY_CONNECTION_FAILED` there
+means the site is outside its hosts. New Chromes are added by the user in
+`~/.config/claude-profile/config.json`, not by you.
 
-## Only that browser
+## NEEDS USER (exit 2)
 
-`start` grants this session exactly one deviceId. Other connected browsers are
-the user's own or another session's, also when they are the only one left,
-carry a fitting name, or are logged in to the site you need. A hook refuses
-them; a refusal says what to do next, so do that. Do not work around it with
-another tool, browser or script. If `start` cannot give you a browser, stop and
-tell the user why. If the user asks for another browser, say the hook
-refuses it and let them decide.
+`start` has put that Chrome in front and opened the pages to log in on. Do
+every step that is not the user's yourself:
 
-Subagents use the same granted browser: give them its deviceId.
-
-## What `start` does
-
-| It finds | It does |
-|---|---|
-| a working Chrome | returns its deviceId |
-| a stopped or crashed profile | starts it and validates the extension |
-| a Chrome that stopped responding | fixes it: resumes, reopens its window, restarts it on the same profile if proven hung |
-| a Chrome with the wrong setup | leaves it alone and uses another profile |
-| no general-purpose profile | makes one |
-| no such single-purpose profile, or it runs with the wrong setup | exit 1; ask the user |
-| a login missing | exit 2, `NEEDS USER` |
-
-Other sessions may be using any Chrome that runs. Run `stop` or
-`stop-display` only when the user asks for it.
-
-## `NEEDS USER` (exit 2): set it up with the user
-
-`start` has brought that Chrome to the front of the nested display and opened
-the pages to log in on. Do every step yourself
-that is not the user's:
-
-1. `nested_chrome.py x <name> import -window root shot.png` (name from the
-   message) and read it. Never set DISPLAY by hand.
-2. Take the next step by what is on screen, then back to 1:
+1. `claude-chrome screenshot NAME -o shot.png`, Read it.
+2. Act on what is on screen, then back to 1:
 
 | On screen | You |
 |---|---|
-| another tab in front, *Log in*, *Continue*, *Next* | click it: `x <name> xdotool mousemove X Y click 1` |
+| *Log in*, *Continue*, *Next*, another tab in front | `click` it |
 | a cookie banner | click the choice that declines |
-| *Authorize*, *Connect*, accept terms | ask the user in chat, naming the account and what it grants; after their yes, click it |
+| *Authorize*, *Connect*, terms | ask the user in chat, naming the account and what it grants; after their yes, click |
 | the wrong account | stop and ask the user |
-| email, password, 2FA code, CAPTCHA or Cloudflare box | the user does it in the nested window; say exactly where |
-| the extension or Chrome asks to allow something (a site, microphone) | the user answers it in the nested window |
+| email, password, 2FA, CAPTCHA, Cloudflare box, a permission prompt | the user does it in the nested window; say exactly where |
 
-3. Once it looks logged in, run `start` again. Exit 2 again: back to step 1.
+3. Looks logged in: `start` again. Exit 2 again: back to 1.
 
-If the user closed the pages, run `setup`; if they reinstalled the extension,
-`setup --forget`.
-A screenshot that shows the extension logged in as another account, an error
-or a blank page: report it and debug that Chrome. Never switch to another
-browser from `list_connected_browsers` instead.
+Where the user sees the nested display:
 
-## What the tools cannot do
+- **Nested Xephyr** in their desktop (laptop, or inside a Chrome Remote
+  Desktop session): a window on that desktop. The clipboard is bridged both
+  ways, so never paste the user's real clipboard in a test.
+- **Own VNC** (no desktop): NEEDS USER prints an `ssh -L ...vnc.sock` line
+  and a `vncviewer localhost::59NN` line, and where the password file is.
+  Give the user those lines as printed, never the password.
 
-- **The user** ticks CAPTCHAs, types passwords and answers permission prompts
-  in the nested window, whichever tools are at hand. Everything else is yours.
-- **Outside the page** (Chrome dialogs): `nested_chrome.py x <name>
-  import -window root shot.png`, or `... x <name> xdotool mousemove X Y click 1`.
-  It puts that Chrome in front on its own display, so input cannot reach the
-  user's desktop or another nested Chrome.
-- **CDP**: `start --cdp`, after asking the user, gives a separate Chrome for
-  `cdp_eval.py --port <printed port>`. Its port has no password, and sites see
-  `navigator.webdriver = true`.
+## Theme (`theme: missing`)
 
-Tests must not paste the user's real clipboard (a bridge shares it with the
-nested display) or load localhost or LAN pages (these ask for permission).
+Load the colour theme once per Chrome, yourself:
 
-See reference.md for profiles, what is copied, and why.
+1. `key NAME ctrl+l`, `type NAME chrome://extensions`, `key NAME Return`.
+2. Screenshot; turn on Developer mode; click **Load unpacked**.
+3. `windows NAME` finds the GTK 4 folder chooser. Click **Home** in its
+   sidebar first (in its Recent view a typed path is ignored), then
+   `key NAME ctrl+l`, type the theme directory `start` named, `Return`, Open.
+
+File dialogs (Load unpacked, uploads, Save as) open inside the nested
+display only because of claude-chrome's filtered session bus. Never trigger
+one in a Chrome started any other way: it opens on the user's desktop.
+
+## Relaunched Chrome
+
+A Chrome that relaunched itself (`chrome://restart`, "Relaunch to update",
+a settings restart) runs outside its scope, without the filtered bus or host
+limit. The hook denies it and `start` refuses its directory. Tell the user;
+with their yes, `claude-chrome stop NAME` then `start NAME`. Never relaunch
+Chrome yourself.
+
+## Moving from nested_chrome.py (plugin 2.x)
+
+- config.json `chromes` names must equal the directory suffixes:
+  `~/.config/chrome-nested-<name>` is account Chrome `<name>`,
+  `~/.config/chrome-purpose-<p>` is purpose Chrome `<p>` (purpose `<p>`),
+  with `hosts` identical and in the same order.
+- The Python hooks must be off: this plugin version has none, so do not run
+  an older copy beside it.
+- A Python-started Chrome keeps the unfiltered bus until stopped and started
+  again by `claude-chrome`.
+- Going back to the Python needs `claude-chrome stop-display` first.
+- `--cdp`, `--refresh`, `--purpose` and `cdp_eval.py` are gone.
+
+The full reference: README.md of mithro/go-claude-profile, section
+"claude-chrome".
