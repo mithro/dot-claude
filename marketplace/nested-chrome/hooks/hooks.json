@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/guard_browser.py",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/guard.sh\" PreToolUse",
             "timeout": 10,
             "onFailure": "block"
           }
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/guard_playwright.py",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/guard.sh\" PreToolUse",
             "timeout": 10,
             "onFailure": "block"
           }
@@ -30,7 +30,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/guard_browser.py",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/guard.sh\" PostToolUse",
             "timeout": 10
           }
         ]
@@ -42,7 +42,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/hooks/guard_browser.py",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/guard.sh\" SessionStart",
             "timeout": 10
           }
         ]
