@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "chromeext harness example",
+  "version": "0.1",
+  "background": {"service_worker": "sw.js"},
+  "permissions": ["storage"],
+  "content_scripts": [{
+    "matches": ["http://127.0.0.1/*", "https://www.example.com/*"],
+    "js": ["content.js"]
+  }]
+}

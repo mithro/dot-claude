@@ -102,6 +102,7 @@ uv run --no-project run_hook_tests.py allow-ssh  # one plugin
 | `github-repo-setup` | GitHub repository configuration skill and tag ruleset script |
 | `google-sheets` | Google Sheets layout skill (`creating-google-sheets`) and `sheetcheck.py` column-fit / lint tool |
 | `nested-chrome` | Agent Chromes on a nested display (`launching-nested-chrome`) through the `claude-chrome` binary from the `claude-profile` package, and a hook that keeps browser tools in the granted Chrome |
+| `chrome-extensions` | Chrome extension development skill (`developing-chrome-extensions`): load unpacked into real Chrome through the `filechooser-portal` mock, invisible anonymous test Chrome with `chromeext_harness.py`, CI, dedicated `claude-chrome` profiles |
 | `background-tasks` | Background-work monitoring skill (`monitoring-background-tasks`) with process-tree, TUI-dialog capture and tmux pane send/compact scripts |
 
 ## Structure

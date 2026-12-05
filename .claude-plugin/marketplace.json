@@ -258,6 +258,13 @@
       "category": "productivity"
     },
     {
+      "name": "chrome-extensions",
+      "description": "Developing Chrome extensions without disturbing the user \u2014 the developing-chrome-extensions skill (load unpacked into real Chrome through the filechooser-portal mock, invisible anonymous test Chrome, CI, claude-chrome dedicated profiles, debugging, packaging) plus chromeext_harness.py and a passing example",
+      "version": "1.0.0",
+      "source": "./marketplace/chrome-extensions",
+      "category": "productivity"
+    },
+    {
       "name": "background-tasks",
       "description": "Monitoring Claude Code background work \u2014 the monitoring-background-tasks skill plus scripts: unfiltered process-tree check, Background-dialog capture through tmux, safe send and verified /compact into other sessions' panes",
       "version": "1.0.0",
