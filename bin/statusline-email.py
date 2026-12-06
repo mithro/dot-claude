@@ -29,6 +29,11 @@ colour with the pinned ones, so a new account can never pass for a known one.
 The hash is claude-profile's (32-bit FNV-1a of the trimmed, lower-cased email,
 modulo 6, over the same palette), so an unconfigured account gets the same
 colour here as in claude-profile's other tools.
+
+Once the line is printed, the session is handed to tmux_window_name.py (next to
+this file), which names the tmux window after the session's title. Nothing it
+does can change the line or the exit status: a failure there is a traceback on
+stderr.
 """
 
 import json
@@ -39,6 +44,7 @@ import stat
 import subprocess
 import sys
 import time
+import traceback
 
 # Shown in place of any part (account, directory) we cannot find.
 UNKNOWN = "???"
@@ -276,16 +282,20 @@ def config_file() -> pathlib.Path:
     return pathlib.Path.home() / ".claude.json"
 
 
-def session_cwd(session_json: str) -> str:
-    """The session's working directory, from the JSON Claude Code pipes in.
+def parse_session(session_json: str) -> object:
+    """The JSON Claude Code pipes in, or None when it is missing or malformed."""
+    try:
+        return json.loads(session_json)
+    except json.JSONDecodeError:
+        return None
+
+
+def session_cwd(session: object) -> str:
+    """The session's working directory, from the parsed session JSON.
 
     Falls back to our own cwd (Claude Code starts us in the session's) when
-    the JSON is missing, malformed or lacks the field.
+    the JSON was missing or malformed, or lacks the field.
     """
-    try:
-        session = json.loads(session_json)
-    except json.JSONDecodeError:
-        session = None
     if isinstance(session, dict):
         workspace = session.get("workspace")
         if isinstance(workspace, dict) and workspace.get("current_dir"):
@@ -318,10 +328,25 @@ def account_part() -> str:
     return coloured(email) if email and isinstance(email, str) else f"({UNKNOWN})"
 
 
+def name_window(session: object) -> None:
+    """Name the tmux window after the session. Never raises."""
+    try:
+        # Imported here so that a broken or missing module costs the window
+        # name and not the status line.
+        import tmux_window_name
+
+        tmux_window_name.update(session)
+    except Exception:
+        traceback.print_exc()
+
+
 def main() -> int:
     # Always read stdin to the end so Claude Code never blocks writing to us.
-    cwd = session_cwd(sys.stdin.read())
-    print(f"{account_part()} {cwd_part(cwd)}")
+    session = parse_session(sys.stdin.read())
+    # Flushed before the window is named: Claude Code cancels a status line
+    # command that outlives the next refresh, and the line matters more.
+    print(f"{account_part()} {cwd_part(session_cwd(session))}", flush=True)
+    name_window(session)
     return 0
 
 

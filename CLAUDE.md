@@ -15,6 +15,7 @@ claude plugin marketplace add mithro/dot-claude
 - `settings.json` — Permission allow rules and machine-specific config
 - `GitHub.md` — Reference: GitHub repository setup commands (also available as `github-setup` skill)
 - `bin/statusline-email.py` — Status line (account in its claude-profile colour, then the cwd); `~/.claude` is itself a checkout of this repo and `settings.json` runs `~/.claude/bin/statusline-email.py` in place, so it updates by pulling, not copying; tests: `uv run --no-project bin/test_statusline_email.py`
+- `bin/tmux_window_name.py` — Names the tmux window after the Claude session's title (`/rename`, else the generated one); called by the status line on every refresh, so an unchanged title must stay one file read with no subprocess. Auto names start with `✳` and only a window named `bash`/`zsh`/`sh`/`claude`/`claude-resume` or already starting with `✳` is ever renamed — any other name is the user's. A title over 3 words or 12 characters goes to one detached `claude -p --safe-mode` Haiku call; no usable reply leaves the window alone. Design: `docs/superpowers/specs/2026-12-06-tmux-window-name-design.md`; tests: `uv run --no-project bin/test_tmux_window_name.py`
 
 ### Plugins
 

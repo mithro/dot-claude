@@ -17,6 +17,7 @@ import json
 import os
 import pathlib
 import signal
+import sys
 import tempfile
 import time
 import unittest
@@ -173,6 +174,53 @@ class ClaudeProfileColourTest(ProfileTestCase):
         ), contextlib.redirect_stdout(out):
             self.assertEqual(statusline.main(), 0)
         self.assertEqual(out.getvalue(), "\033[38;5;35m(me@example.com)\033[0m \033[01;34m/w\033[00m\n")
+
+
+class WindowNameTest(ProfileTestCase):
+    """main() hands the session to tmux_window_name, and survives whatever it does."""
+
+    LINE = "(???) \033[01;34m/a\033[00m\n"
+
+    def run_main(self, stdin: str, module):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(sys.modules, {"tmux_window_name": module}), mock.patch(
+            "sys.stdin", io.StringIO(stdin)
+        ), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            status = statusline.main()
+        return status, out.getvalue(), err.getvalue()
+
+    def test_main_passes_session_to_window_naming(self):
+        module = mock.Mock()
+        status, out, err = self.run_main('{"session_name": "x", "cwd": "/a"}', module)
+        module.update.assert_called_once_with({"session_name": "x", "cwd": "/a"})
+        self.assertEqual((status, out, err), (0, self.LINE, ""))
+
+    def test_main_survives_window_naming_failure(self):
+        module = mock.Mock()
+        module.update.side_effect = RuntimeError("boom")
+        status, out, err = self.run_main('{"cwd": "/a"}', module)
+        self.assertEqual((status, out), (0, self.LINE))
+        self.assertIn("RuntimeError: boom", err)
+
+    def test_main_survives_missing_module(self):
+        # None in sys.modules makes the import raise ModuleNotFoundError.
+        status, out, err = self.run_main('{"cwd": "/a"}', None)
+        self.assertEqual((status, out), (0, self.LINE))
+        self.assertIn("ModuleNotFoundError", err)
+
+    def test_main_bad_json_still_prints(self):
+        module = mock.Mock()
+        with mock.patch.object(statusline.os, "getcwd", return_value="/a"):
+            status, out, err = self.run_main("not json", module)
+        module.update.assert_called_once_with(None)
+        self.assertEqual((status, out, err), (0, self.LINE, ""))
+
+    def test_line_is_printed_before_the_window_is_named(self):
+        module = mock.Mock()
+        seen = []
+        module.update.side_effect = lambda session: seen.append(sys.stdout.getvalue())
+        self.run_main('{"cwd": "/a"}', module)
+        self.assertEqual(seen, [self.LINE])
 
 
 class FallbackPathTest(ProfileTestCase):
