@@ -1,58 +1,100 @@
-# Log files
-*.log
-/tmp/claude-notify.log
+# ~/.claude is a checkout of this repo, so Claude Code writes its own runtime
+# state into the working tree, next to the tracked files. Most of this file
+# keeps that state out of git. Every entry says what it is; when Claude Code
+# starts writing a new file here, add it with an explanation, not bare.
 
-# Session data
+# --- Secrets -----------------------------------------------------------------
+
+# Claude Code's OAuth tokens for the signed-in account.
+.credentials.json
+# Private keys of any kind. Also covers Claude Code's own per-session keys
+# (sessions/<pid>.<hash>.key) and daemon/control.key.
+*.key
+*.pem
+
+# --- Claude Code runtime state -----------------------------------------------
+
+# Timestamped backups of ~/.claude.json, Claude Code's main state file.
+backups/
+# Project-level settings for this repo when it is opened as a project
+# (.claude/settings.local.json) and worktrees made by the EnterWorktree tool
+# (.claude/worktrees/).
+.claude/
+# Machine-local overrides of settings.json: per-machine permissions that
+# should not follow the repo to other machines.
+settings.local.json
+# Conversation transcripts and per-project memory, one directory per working
+# directory. By far the largest thing here (gigabytes).
+projects/
+# Per-session todo lists.
+todos/
+# Captured shell environments, replayed so each Bash call sees the user's
+# profile.
+shell-snapshots/
+# Feature-flag client state (stable ID, session ID, failed uploads).
+statsig/
+# Every prompt typed, for up-arrow history. Private.
+history.jsonl
+# Installed plugins and cloned marketplaces, including a clone of this repo.
+# Rebuilt by `claude plugin install`.
+plugins/
+# Pre-edit copies of files, used by /rewind.
+file-history/
+# Per-session debug logs.
+debug/
+# Downloaded changelog, model catalogue and similar re-fetchable data.
+cache/
+# Text of large pastes, stored by content hash.
+paste-cache/
+# Plan-mode plans.
+plans/
+# Background task records.
+tasks/
+# Telemetry events queued for upload.
+telemetry/
+# Which security warnings a session has already been shown, one file per
+# session.
+security_warnings_state_*.json
+# Cached usage statistics for /stats.
+stats-cache.json
+# One <pid>.json per running Claude Code process, with its key file.
 sessions/
+
+# --- Retired notification system ----------------------------------------------
+
+# State files of the desktop-notification hooks this repo started as. The
+# hooks were removed when the repo became a plugin marketplace, but the files
+# are still on disk on machines that ran them, and hold session details.
 session-data.json
 active-notifications.json
 notification-mapping.json
 idle-timer.json
 
-# Credentials and sensitive data
-.credentials.json
-*.key
-*.pem
+# --- Development ---------------------------------------------------------------
 
-# Claude Code internal files
-backups/
-.claude/
-settings.local.json
-projects/
-todos/
-shell-snapshots/
-statsig/
-history.jsonl
-plugins/
-file-history/
-debug/
-cache/
-paste-cache/
-plans/
-tasks/
-telemetry/
-security_warnings_state_*.json
-stats-cache.json
-
-# Python cache
+# Log files, wherever a script or hook under development leaves them.
+*.log
+# Python bytecode, written when the hook tests and scripts run.
 __pycache__/
 *.pyc
 *.pyo
 *.pyd
-
-# Temporary files
+# Scratch files. `*.tmp` also matches the `.tmp/` directory Claude Code
+# creates at the top level.
 *.tmp
 *.temp
-.DS_Store
+# Git worktrees for feature branches, so the live ~/.claude checkout can stay
+# on main (see the superpowers:using-git-worktrees skill).
+.worktrees/
 
-# IDE files
+# --- Editors and operating systems ---------------------------------------------
+
+# VS Code and JetBrains project settings.
 .vscode/
 .idea/
+# Vim swap files.
 *.swp
 *.swo
-
-# OS files
+# macOS Finder and Windows Explorer folder metadata.
+.DS_Store
 Thumbs.db
-
-# Git worktrees
-.worktrees/
