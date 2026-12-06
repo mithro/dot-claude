@@ -1,12 +1,27 @@
 # dot-claude
 
-Personal [Claude Code](https://claude.com/claude-code) plugin marketplace.
+Personal [Claude Code](https://claude.com/claude-code) plugin marketplace and
+user configuration.
 
 ## Setup
 
 ```bash
+git clone git@github.com:mithro/dot-claude.git ~/github/mithro/dot-claude
+uv run --no-project ~/github/mithro/dot-claude/install.py          # preview
+uv run --no-project ~/github/mithro/dot-claude/install.py --apply
 claude plugin marketplace add mithro/dot-claude
 ```
+
+`install.py` links `settings.json`, the global `CLAUDE.md` and the status-line
+script into `~/.claude`. `~/.claude` itself is a normal directory that Claude
+Code fills with its own state; nothing of that lands in this checkout. A file
+already in `~/.claude` that differs from the repository's copy is reported and
+left alone.
+
+On a machine set up before December 2026, `~/.claude` is a symlink to this
+checkout. There `install.py --apply` first moves Claude Code's state out of
+the checkout into a new `~/.claude` directory. Exit every Claude Code session
+and run it from a plain shell: it refuses while a `claude` process is running.
 
 Then enable plugins per-machine:
 
@@ -117,9 +132,14 @@ dot-claude/
 │   └── github-repo-setup/       # GitHub config skill + scripts
 ├── etc-claude-code/              # Installed to /etc/claude-code/ by rcfiles setup.sh
 │   └── managed-settings.json     # cleanupPeriodDays for every claude process
+├── home/
+│   └── CLAUDE.md                 # Linked as ~/.claude/CLAUDE.md (global instructions)
+├── bin/
+│   └── statusline-email.py       # Linked into ~/.claude/bin/ (status line)
+├── install.py                    # Links the above into ~/.claude; migrates the old layout
 ├── run_hook_tests.py             # Runs every hook plugin's tests
-├── settings.json                 # Repo-level permissions
-├── CLAUDE.md                     # Repo description
+├── settings.json                 # Linked as ~/.claude/settings.json (user settings)
+├── CLAUDE.md                     # Instructions for working in this repo
 ├── GitHub.md                     # Reference: GitHub setup commands
 └── LICENSE                       # Apache 2.0
 ```
