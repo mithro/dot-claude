@@ -13,7 +13,9 @@ name the user chose.
 ## Goals
 
 - A Claude window gets a name of at most three shortish lowercase words joined
-  by dashes (`g2n-ping-fix`, `tt-vga-cap`), derived from the session title.
+  by dashes (`dns-ping-fix`, `tt-vga-cap`), derived from the session title.
+  The only characters in a name are `a-z` and `-` (user's decision, after the
+  first version allowed digits and dots).
 - A title set with `/rename` is the basis for the name, and the name follows
   later `/rename`s.
 - A manually set window name is never changed.
@@ -77,10 +79,11 @@ title handled. Same title: return. No tmux call, no model call.
 
 **On a new title.**
 
-1. Slugify: lowercase, runs of anything other than letters, digits and `.`
-   become one dash.
-2. If the slug is at most three words and at most 12 characters (see Width
-   budget), it *fits*: that is the name.
+1. Lowercase; runs of anything other than `a-z` become one dash.
+2. If the title holds no digit and no letter outside `a-z`, and the result is
+   at most three words and at most 12 characters (see Width budget), it
+   *fits*: that is the name. A title with a digit or other letter never fits
+   (`g2n ping` would become `g-n-ping`); it goes to the model.
 3. Otherwise start a detached worker (new session, so a cancelled status line
    does not kill it) and return. A lock file per pane stops duplicates.
 4. Record the title in the state file.
@@ -94,11 +97,15 @@ claude -p --safe-mode --model haiku --tools "" --strict-mcp-config
 ```
 
 with a timeout. Measured on 2.1.337: about 650 input and 10 output tokens,
-3-5 seconds. The reply must match `word(-word){0,2}` and be at most 12
+3-5 seconds. The reply must match `[a-z]+(-[a-z]+){0,2}` and be at most 12
 characters. Otherwise, or on any failure or timeout, the window is left
 exactly as it is (user's decision: leave it at `bash` rather than apply a
 clumsy or over-long name). The outcome, including a rejection, is cached per
-title, so a title is only ever asked about once.
+title, so a title is only ever asked about once. The cache is in the Claude
+directory (`$CLAUDE_CONFIG_DIR` or `~/.claude`, under
+`cache/tmux-window-name/`, which the repository ignores), not in
+`$XDG_RUNTIME_DIR`: it outlives a reboot, so a restored window keeps the name
+it had (user's decision).
 
 **Applying a name.** Ask tmux for the pane's window name. Rename only if it is
 *ownable*: one of the defaults (`bash`, `zsh`, `sh`, `claude`,

@@ -36,29 +36,28 @@ twn = load_module()
 
 
 class RulesTest(unittest.TestCase):
-    def test_slugify(self):
+    def test_mechanical_name(self):
         cases = {
             "gsheets fix": "gsheets-fix",
-            "  Fix:  bit.ly links!! ": "fix-bit.ly-links",
-            "g2n-ping-fix": "g2n-ping-fix",
-            "ng-sw-lib-#19": "ng-sw-lib-19",
-            "АльфаРомео": "альфаромео",
-            "???": "",
-            "": "",
+            "  Fix:  DNS_link!! ": "fix-dns-link",
+            "abc-ping-fix": "abc-ping-fix",  # 12 chars, 3 words
+            "bit.ly fix": "bit-ly-fix",
+            "abc-sheet-fix": None,  # 13 chars
+            "a b c d": None,  # 4 words
+            # Letters and digits a name cannot hold: the model's to shorten.
+            "g2n ping": None,
+            "ng-sw-lib-#19": None,
+            "café fix": None,
+            "АльфаРомео": None,
+            "???": None,
+            "": None,
         }
-        for title, slug in cases.items():
+        for title, name in cases.items():
             with self.subTest(title=title):
-                self.assertEqual(twn.slugify(title), slug)
-
-    def test_fits(self):
-        self.assertTrue(twn.fits("gmail-zen"))
-        self.assertTrue(twn.fits("g2n-ping-fix"))  # 12 chars, 3 words
-        self.assertFalse(twn.fits("g2n-sheet-fix"))  # 13 chars
-        self.assertFalse(twn.fits("a-b-c-d"))  # 4 words
-        self.assertFalse(twn.fits(""))
+                self.assertEqual(twn.mechanical_name(title), name)
 
     def test_valid_name(self):
-        for good in ("net", "tt-vga-cap", "f.o-bom", "g2n-ping-fix"):
+        for good in ("net", "tt-vga-cap", "abc-ping-fix"):
             with self.subTest(good=good):
                 self.assertTrue(twn.valid_name(good))
         for bad in (
@@ -72,6 +71,11 @@ class RulesTest(unittest.TestCase):
             "welland-color-printer",
             "✳x",
             "a\n",
+            "g2n-ping",
+            "f.o-bom",
+            "bit_ly",
+            "café",
+            "альфа",
         ):
             with self.subTest(bad=bad):
                 self.assertFalse(twn.valid_name(bad))
@@ -131,7 +135,13 @@ class TmuxTestCase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(dir=TMP_ROOT)
         self.addCleanup(tmp.cleanup)
         self.runtime = pathlib.Path(tmp.name)
-        env = {"TMUX": "/x/main,2542,0", "TMUX_PANE": "%66", "XDG_RUNTIME_DIR": tmp.name}
+        self.claude_dir = self.runtime / "dot-claude"
+        env = {
+            "TMUX": "/x/main,2542,0",
+            "TMUX_PANE": "%66",
+            "XDG_RUNTIME_DIR": tmp.name,
+            "CLAUDE_CONFIG_DIR": str(self.claude_dir),
+        }
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -198,6 +208,11 @@ class UpdateTest(TmuxTestCase):
         self.assertEqual(argv[2:], ["--worker", "2542-66", "%66", LONG_TITLE])
         self.assertTrue(self.popen.call_args.kwargs["start_new_session"])
 
+    def test_title_with_digits_goes_to_the_model(self):
+        twn.update({"session_name": "g2n ping"})
+        self.assertEqual(self.tmux.renames(), [])
+        self.popen.assert_called_once()
+
     def test_long_title_starts_one_worker(self):
         twn.update({"session_name": LONG_TITLE})
         twn.update({"session_name": LONG_TITLE})
@@ -210,7 +225,7 @@ class UpdateTest(TmuxTestCase):
         self.assertEqual(self.tmux.renames(), [])
 
     def test_ignores_unusable_input(self):
-        for session in (None, "x", {}, {"session_name": ""}, {"session_name": 5}, {"session_name": "???"}):
+        for session in (None, "x", {}, {"session_name": ""}, {"session_name": 5}, {"session_name": "???"}, {"session_name": "..."}):
             with self.subTest(session=session):
                 twn.update(session)
         self.assertEqual(self.tmux.renames(), [])
@@ -282,6 +297,9 @@ class CleanReplyTest(unittest.TestCase):
             "welland-color-printer": None,
             "Sure! Here is a name:\nfoo-bar": None,
             "Fix-Bitly": None,
+            "z2m-mqtt": None,
+            "apt-503": None,
+            "bit.ly": None,
             "": None,
         }
         for reply, name in cases.items():
@@ -294,6 +312,10 @@ class CleanReplyTest(unittest.TestCase):
         self.assertIn("10 characters at most", twn.PROMPT)
         self.assertIn("over 10", twn.PROMPT)
         self.assertNotIn("12", twn.PROMPT)
+
+    def test_prompt_rules_out_digits(self):
+        self.assertIn("letters a-z only", twn.PROMPT)
+        self.assertIn("no digits", twn.PROMPT)
 
     def test_prompt_examples_are_names_it_may_return(self):
         examples = twn.PROMPT.split("Examples of good names: ")[1].split(".\n")[0].split(", ")
@@ -347,6 +369,28 @@ class WorkerTest(TmuxTestCase):
         self.tmux.name = "bash"
         self.worker()
         self.assertEqual(len(self.tmux.model_calls), 1)
+        self.assertEqual(self.tmux.name, "✳fix-bitly")
+
+    def test_names_are_cached_in_the_claude_directory(self):
+        self.worker()
+        cache = self.claude_dir / "cache" / "tmux-window-name"
+        (entry,) = cache.iterdir()
+        self.assertTrue(entry.name.startswith("name-"))
+        self.assertEqual(entry.read_text(), "fix-bitly")
+        state = self.runtime / "claude-tmux-window-name"
+        self.assertEqual([path.name for path in state.iterdir()], ["2542-66.title"])
+
+    def test_claude_directory_defaults_to_home(self):
+        with mock.patch.dict(os.environ, {"HOME": str(self.runtime / "home")}):
+            del os.environ["CLAUDE_CONFIG_DIR"]
+            self.assertEqual(
+                twn.cache_dir(), self.runtime / "home" / ".claude" / "cache" / "tmux-window-name"
+            )
+
+    def test_cache_that_cannot_be_made_is_no_cache(self):
+        self.claude_dir.write_text("a file where the directory should be")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.worker(), 0)
         self.assertEqual(self.tmux.name, "✳fix-bitly")
 
     def test_rejected_reply_leaves_window_and_is_cached(self):

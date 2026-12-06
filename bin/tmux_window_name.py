@@ -4,10 +4,10 @@ Called by statusline-email.py on every status line refresh, with the session
 JSON Claude Code pipes in. `session_name` there is the `/rename` (or `--name`)
 title when one is set and Claude's generated title otherwise.
 
-A window name is at most MAX_WORDS lowercase words joined by dashes and at
-most MAX_CHARS characters, so that windows 0-9 fit across a 192 column status
-bar (11 columns per name on average, marker included; the arithmetic is in
-docs/superpowers/specs/2026-12-06-tmux-window-name-design.md).
+A window name is at most MAX_WORDS words of a-z joined by dashes, nothing
+else, and at most MAX_CHARS characters, so that windows 0-9 fit across a 192
+column status bar (11 columns per name on average, marker included; the
+arithmetic is in docs/superpowers/specs/2026-12-06-tmux-window-name-design.md).
 
 Names set here start with MARKER. That is what shows a name was set
 automatically, and it is also the only record of ownership: a window is
@@ -15,7 +15,9 @@ renamed only while its name is a shell default or starts with MARKER. Give a
 window any other name and it is never touched again.
 
 The last title handled for each pane is kept in $XDG_RUNTIME_DIR, so a refresh
-with an unchanged title costs one small file read and runs nothing.
+with an unchanged title costs one small file read and runs nothing. The names
+the model gave are kept in the Claude directory (cache/tmux-window-name), so a
+title is asked about once, reboots included.
 
 stdlib only: this runs inside the status line, on every refresh.
 """
@@ -23,6 +25,7 @@ stdlib only: this runs inside the status line, on every refresh.
 import hashlib
 import os
 import pathlib
+import string
 import subprocess
 import sys
 import traceback
@@ -38,31 +41,31 @@ MAX_WORDS = 3
 DEFAULT_NAMES = frozenset({"bash", "zsh", "sh", "claude", "claude-resume"})
 
 
-def _word_char(char: str) -> bool:
-    return char.isalnum() or char == "."
-
-
-def slugify(title: str) -> str:
-    """Lowercase, with every run of anything but letters, digits and dots as one dash."""
-    dashed = "".join(char if _word_char(char) else "-" for char in title.lower())
-    return "-".join(word for word in dashed.split("-") if word)
+# All a name is made of, with dashes between the words.
+LETTERS = frozenset(string.ascii_lowercase)
 
 
 def valid_name(name: str) -> bool:
     """Whether name may be given to a window (without MARKER)."""
-    if not name or len(name) > MAX_CHARS or name != name.lower():
+    if not name or len(name) > MAX_CHARS:
         return False
     words = name.split("-")
     if len(words) > MAX_WORDS:
         return False
-    if not any(char.isalnum() for char in name):
-        return False
-    return all(word and all(_word_char(char) for char in word) for word in words)
+    return all(word and LETTERS.issuperset(word) for word in words)
 
 
-def fits(slug: str) -> bool:
-    """Whether a slugified title can be the name as it stands."""
-    return valid_name(slug)
+def mechanical_name(title: str) -> str | None:
+    """The name title makes as it stands, or None if it has to be shortened.
+
+    A title holding a digit or a letter outside a-z is not cut down here:
+    `g2n ping` would become `g-n-ping`. Shortening is the model's job.
+    """
+    lowered = title.lower()
+    if any(char.isalnum() and char not in LETTERS for char in lowered):
+        return None
+    name = "-".join("".join(char if char in LETTERS else " " for char in lowered).split())
+    return name if valid_name(name) else None
 
 
 def ownable(window_name: str) -> bool:
@@ -199,10 +202,10 @@ def update(session: object) -> None:
     # this raises here and no refresh ever starts a worker it cannot remember.
     write_title(key, title)
     pane = os.environ["TMUX_PANE"]
-    slug = slugify(title)
-    if fits(slug):
-        apply_name(pane, slug)
-    elif slug and ownable(window_name(pane) or ""):
+    name = mechanical_name(title)
+    if name is not None:
+        apply_name(pane, name)
+    elif any(char.isalnum() for char in title) and ownable(window_name(pane) or ""):
         start_worker(key, pane, title)
 
 
@@ -214,13 +217,14 @@ MODEL_TIMEOUT = 60.0
 PROMPT = f"""\
 You name tmux windows. Given a session title, reply with a window name and nothing else.
 
-Rules: lowercase; one to {MAX_WORDS} words joined by dashes; {TARGET_CHARS} characters at most \
+Rules: lowercase letters a-z only, no digits and no other characters (drop a digit or spell the \
+word another way); one to {MAX_WORDS} words joined by dashes; {TARGET_CHARS} characters at most \
 in total, dashes included. Two short words usually beat three. Keep the most distinctive words, \
 drop generic ones (fix, error, project, extension, research) unless there is room, and abbreviate \
 hard like a sysadmin would: cfg, doc, ext, yt, gh, cr, db, net, mech, dims.
 
-Examples of good names: ws-gst, tt-vga-cap, z2m-mqtt, rpi-boot, kdump, dns-fix, bitly-fix, \
-yt-tracker, poe-dims, apt-503.
+Examples of good names: ws-gst, tt-vga-cap, zig-mqtt, rpi-boot, kdump, dns-fix, bitly-fix, \
+yt-tracker, poe-dims, apt-err.
 
 Count the characters before replying. If the name is over {TARGET_CHARS}, shorten it again."""
 # No plugins, hooks, MCP servers, tools or saved session: a few hundred tokens a call.
@@ -266,9 +270,21 @@ def ask_model(title: str) -> str | None:
     return result.stdout
 
 
+CACHE_DIR = ("cache", "tmux-window-name")
+
+
+def cache_dir() -> pathlib.Path:
+    """Where the model's names are kept: in the Claude directory, which outlives a reboot."""
+    claude = os.environ.get("CLAUDE_CONFIG_DIR")
+    base = pathlib.Path(claude) if claude else pathlib.Path.home() / ".claude"
+    return base.joinpath(*CACHE_DIR)
+
+
 def _name_file(title: str) -> pathlib.Path | None:
-    directory = state_dir()
-    if directory is None:
+    directory = cache_dir()
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+    except OSError:
         return None
     return directory / f"name-{hashlib.sha256(title.encode('utf-8')).hexdigest()[:16]}"
 
