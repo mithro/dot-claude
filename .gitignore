@@ -106,8 +106,8 @@ __pycache__/
 *.pyc
 *.pyo
 *.pyd
-# Scratch files. `*.tmp` also matches the `.tmp/` directory Claude Code
-# creates at the top level.
+# Scratch files. `*.tmp` also matches `.tmp/`, the directory the tests
+# (bin/test_statusline_email.py) put their temporary files in.
 *.tmp
 *.temp
 # Git worktrees for feature branches, so the live ~/.claude checkout can stay
