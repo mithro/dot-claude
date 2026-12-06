@@ -1,9 +1,9 @@
 ---
-name: creating-google-sheets
+name: laying-out-google-sheets
 description: Use when creating, populating, restructuring, reformatting or tidying a Google Sheets spreadsheet or tab (via the Sheets API, an MCP connector, Apps Script or the browser) - before writing the first cells, and again before reporting the sheet as done. Also when a sheet has clipped or wrapping cells, columns that are too wide or too narrow, numbers stored as text, misaligned decimals, missing borders or striping, or was called ugly, unreadable or badly formatted.
 ---
 
-# Creating Google Sheets
+# Laying Out Google Sheets
 
 ## Overview
 

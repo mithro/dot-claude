@@ -115,7 +115,7 @@ uv run --no-project run_hook_tests.py allow-ssh  # one plugin
 |--------|-------------|
 | `my-conventions` | Personal coding conventions: Python/uv, ISO dates, small commits, Apache 2.0, etc. |
 | `github-repo-setup` | GitHub repository configuration skill and tag ruleset script |
-| `google-sheets` | Google Sheets layout skill (`creating-google-sheets`) and `sheetcheck.py` column-fit / lint tool |
+| `google-sheets` | Google Sheets layout skill (`laying-out-google-sheets`) and `sheetcheck.py` column-fit / lint tool |
 | `nested-chrome` | Agent Chromes on a nested display (`launching-nested-chrome`) through the `claude-chrome` binary from the `claude-profile` package, and a hook that keeps browser tools in the granted Chrome |
 | `background-tasks` | Background-work monitoring skill (`monitoring-background-tasks`) with process-tree, TUI-dialog capture and tmux pane send/compact scripts |
 

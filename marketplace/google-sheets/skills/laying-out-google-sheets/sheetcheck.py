@@ -4,7 +4,7 @@
 # ///
 """
 Mechanical checks for Google Sheets layout (companion to the
-creating-google-sheets skill).
+laying-out-google-sheets skill).
 
     uv run sheetcheck.py lint        SPREADSHEET [--sheet NAME | --gid N]
     uv run sheetcheck.py fit-columns SPREADSHEET  --sheet NAME [--apply]
