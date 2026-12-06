@@ -16,7 +16,12 @@ import os
 import pathlib
 import subprocess
 import tempfile
+import sys
 import unittest
+
+# Importing install.py below would otherwise leave a __pycache__ at the top of
+# the checkout.
+sys.dont_write_bytecode = True
 
 ROOT = pathlib.Path(__file__).resolve().parent
 TMP_ROOT = ROOT / ".tmp"
@@ -72,6 +77,7 @@ class InstallTestCase(unittest.TestCase):
         (self.repo / ".claude").mkdir()
         (self.repo / ".claude" / "settings.local.json").write_text("{}\n")
         (self.repo / "bin" / "__pycache__").mkdir()
+        (self.repo / "__pycache__").mkdir()
 
     def assert_linked(self):
         for name, source in install.LINKS:
@@ -163,7 +169,8 @@ class MigrationTest(InstallTestCase):
             self.assertFalse((self.repo / name).exists(), name)
         # The checkout keeps its own files, tracked or not.
         for name in (".git", ".worktrees/w", ".claude/settings.local.json",
-                     "bin/__pycache__", "marketplace/p/skills/s/SKILL.md",
+                     "bin/__pycache__", "__pycache__",
+                     "marketplace/p/skills/s/SKILL.md",
                      "settings.json", "home/CLAUDE.md"):
             self.assertTrue((self.repo / name).exists(), name)
         self.assertFalse((self.claude / ".git").exists())
