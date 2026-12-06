@@ -1,0 +1,148 @@
+# tmux window names for Claude sessions — design
+
+Date: 2026-12-06. Size: small change (one new file in `bin/`, a call from the
+status line, tests).
+
+## Intent
+
+Across five hosts about 27 tmux windows running Claude are still called `bash`,
+so the status bar does not say what each one is. Name those windows
+automatically, in the style of the hand-set names, without ever overriding a
+name the user chose.
+
+## Goals
+
+- A Claude window gets a name of at most three shortish lowercase words joined
+  by dashes (`g2n-ping-fix`, `tt-vga-cap`), derived from the session title.
+- A title set with `/rename` is the basis for the name, and the name follows
+  later `/rename`s.
+- A manually set window name is never changed.
+- An auto-set name is visibly different from a manual one.
+- Extremely light: no measurable cost on a status line refresh when nothing
+  changed, and no excess model tokens.
+
+## Non-goals
+
+- Renaming tmux sessions, or windows not running Claude.
+- Tidying existing manual names (including those with spaces).
+- Cleaning up the leftover `default-N` grouped sessions on desktop.buddy.
+
+## Anti-goals
+
+- Overwriting a hand-set name, even once.
+- A model call per status line refresh, or one that loads plugins and hooks.
+- Slowing the status line down or making it fail.
+
+## Constraints found
+
+- `automatic-rename` and `allow-rename` are off on all five hosts, so tmux has
+  no record of whether a name was hand-set. `bash` is the frozen creation-time
+  name.
+- tmux-resurrect restores window names but not per-window user options.
+- Remote hosts use `tmux -L main`; `$TMUX` and `$TMUX_PANE` identify the server
+  and pane, so no socket name is hard-coded.
+- Claude Code cancels an in-flight status line script when a new refresh
+  starts, so anything slow must be detached from it.
+- No documented hook event fires on `/rename`. The status line input carries
+  `session_name` (the `/rename` or `--name` title, else the generated title).
+- `claude -p --bare` cannot be used: it never reads OAuth credentials.
+
+## Approaches
+
+- **A. Mechanical only.** Slugify the title and keep the first three words. No
+  tokens, instant, but clumsy on long generated titles
+  (`chrome-extension-fix`). Rejected, including as a fallback.
+- **B. Model every time.** One detached Haiku call per new title. Good names,
+  but pays for titles that already fit.
+- **C. Mechanical when the title fits, model otherwise.** Chosen by the user,
+  with one change from the original sketch: when the title is too long, the
+  window is left alone until the model's name arrives (no interim mechanical
+  name).
+
+Carrier: the status line rather than a hook (user's choice), because it is the
+only place that receives the title mid-session.
+
+## Design
+
+**Files.** `bin/tmux_window_name.py` holds all the logic, stdlib only.
+`bin/statusline-email.py` calls it once per refresh with the parsed session
+JSON, inside a guard so a naming failure can never break the status line
+(traceback to stderr, status line still printed). Tests in
+`bin/test_tmux_window_name.py`, run the same way as the status line tests.
+
+**Fast path.** If `$TMUX_PANE` is unset or `session_name` is absent, do
+nothing. Otherwise read a small per-pane state file in `$XDG_RUNTIME_DIR`
+(keyed on the tmux server pid from `$TMUX` plus the pane id) holding the last
+title handled. Same title: return. No tmux call, no model call.
+
+**On a new title.**
+
+1. Slugify: lowercase, runs of anything other than letters, digits and `.`
+   become one dash.
+2. If the slug is at most three words and at most 12 characters (see Width
+   budget), it *fits*: that is the name.
+3. Otherwise start a detached worker (new session, so a cancelled status line
+   does not kill it) and return. A lock file per pane stops duplicates.
+4. Record the title in the state file.
+
+**Worker.** Looks the title up in a title-to-name cache; on a miss runs
+
+```
+claude -p --safe-mode --model haiku --tools "" --strict-mcp-config
+       --no-session-persistence --disable-slash-commands
+       --system-prompt <one line> <title>
+```
+
+with a timeout. Measured on 2.1.337: about 650 input and 10 output tokens,
+3-5 seconds. The reply must match `word(-word){0,2}` and be at most 12
+characters. Otherwise, or on any failure or timeout, the window is left
+exactly as it is (user's decision: leave it at `bash` rather than apply a
+clumsy or over-long name). The outcome, including a rejection, is cached per
+title, so a title is only ever asked about once.
+
+**Applying a name.** Ask tmux for the pane's window name. Rename only if it is
+*ownable*: one of the defaults (`bash`, `zsh`, `sh`, `claude`,
+`claude-resume`) or it starts with the marker. Anything else is manual and is
+left alone. The worker re-checks this just before renaming, and also checks
+the pane's title has not changed again while it ran.
+
+**Marker.** Auto names start with `✳`, the glyph Claude puts on its own
+titles: `9:✳tmux-name-hook` beside a manual `2:tmux-org`. The marker is the
+ownership record, so it survives tmux-resurrect, and typing any name without
+it takes the window back permanently.
+
+**Un-renamed sessions** use Claude's generated title, which `session_name`
+supplies when there is no custom one. *(My call.)*
+
+## Width budget
+
+Measured 2026-12-06: every attached client is 192 columns wide (one stray
+80x24 client on ten64 ignored). `status-left` is capped at 10 columns.
+`status-right` is hostname, time and a trailing space: 17 columns on x1c-work,
+20 on big-storage, 22 on ten64 and desktop.buddy, 24 on the Amazon instance.
+A window costs `I:` (2) + name + one flag column, with one separator between
+windows, so windows 0-9 cost 39 + 10 x (average name width), plus about 3
+columns for windows showing two flags (`#-`).
+
+    192 - 10 - 24 - 39 - 3 = 116  ->  11.6 columns per name (Amazon, tightest)
+    192 - 10 - 17 - 39 - 3 = 123  ->  12.3 columns per name (x1c-work)
+
+So names must average 11 columns or fewer, marker included. Limits chosen
+*(my call)*: the model is asked for 10 characters or fewer, and any auto name
+over 12 characters (13 columns with the marker) is refused. Ten auto names all
+at the hard limit would overflow by 4-11 columns; in practice short manual
+names (`h`, `net`) and the 10-character target keep the average under budget.
+Both numbers are constants at the top of the file.
+
+## Refresh timing
+
+The name updates when the status line next refreshes after the title changes
+(user accepted this). No `refreshInterval` timer is added.
+
+## Left to the builder
+
+State file format, timeout value, and the wording of the one-line system
+prompt (start from: "Rewrite the session title as a tmux window name: at most
+three short lowercase words joined by dashes, 10 characters or fewer if
+possible and never more than 12, keep the most distinctive words, abbreviate
+hard. Reply with the name only."). Confirm `✳` occupies one column in tmux.
