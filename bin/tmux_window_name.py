@@ -193,11 +193,22 @@ def update(session: object) -> None:
 
 
 MODEL_TIMEOUT = 60.0
-PROMPT = (
-    "Rewrite the session title as a tmux window name: at most three short lowercase words "
-    f"joined by dashes, {TARGET_CHARS} characters or fewer if possible and never more than "
-    f"{MAX_CHARS}, keep the most distinctive words, abbreviate hard. Reply with the name only."
-)
+# The model is told TARGET_CHARS, not MAX_CHARS: it cannot count and overshoots
+# by a character or two. Asked for 12 or fewer it met 12 for 13 of 17 real
+# titles; asked for 10 it met 12 for 15 of 17. Without the examples and the
+# abbreviations it met 12 for none of them.
+PROMPT = f"""\
+You name tmux windows. Given a session title, reply with a window name and nothing else.
+
+Rules: lowercase; one to {MAX_WORDS} words joined by dashes; {TARGET_CHARS} characters at most \
+in total, dashes included. Two short words usually beat three. Keep the most distinctive words, \
+drop generic ones (fix, error, project, extension, research) unless there is room, and abbreviate \
+hard like a sysadmin would: cfg, doc, ext, yt, gh, cr, db, net, mech, dims.
+
+Examples of good names: ws-gst, tt-vga-cap, z2m-mqtt, rpi-boot, kdump, dns-fix, bitly-fix, \
+yt-tracker, poe-dims, apt-503.
+
+Count the characters before replying. If the name is over {TARGET_CHARS}, shorten it again."""
 # No plugins, hooks, MCP servers, tools or saved session: a few hundred tokens a call.
 MODEL_COMMAND = [
     "claude",

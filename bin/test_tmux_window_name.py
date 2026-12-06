@@ -269,9 +269,20 @@ class CleanReplyTest(unittest.TestCase):
             with self.subTest(reply=reply):
                 self.assertEqual(twn.clean_reply(reply), name)
 
-    def test_prompt_carries_the_limits(self):
-        self.assertIn("10 characters or fewer", twn.PROMPT)
-        self.assertIn("never more than 12", twn.PROMPT)
+    def test_prompt_asks_for_the_target_not_the_limit(self):
+        # The model overshoots by a character or two, so it is told TARGET_CHARS
+        # and its reply is held to MAX_CHARS.
+        self.assertIn("10 characters at most", twn.PROMPT)
+        self.assertIn("over 10", twn.PROMPT)
+        self.assertNotIn("12", twn.PROMPT)
+
+    def test_prompt_examples_are_names_it_may_return(self):
+        examples = twn.PROMPT.split("Examples of good names: ")[1].split(".\n")[0].split(", ")
+        self.assertGreater(len(examples), 5)
+        for example in examples:
+            with self.subTest(example=example):
+                self.assertTrue(twn.valid_name(example))
+                self.assertLessEqual(len(example), twn.TARGET_CHARS)
 
 
 class AskModelTest(TmuxTestCase):
