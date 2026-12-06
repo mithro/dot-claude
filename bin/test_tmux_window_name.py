@@ -103,6 +103,7 @@ class FakeTmux:
         self.calls = []
         # The model, reached through `claude -p`.
         self.reply = "fix-bitly\n"
+        self.replies = []  # When not empty: one per call, in order.
         self.model_error = None
         self.model_status = 0
         self.model_calls = []  # (argv, kwargs)
@@ -112,7 +113,8 @@ class FakeTmux:
             self.model_calls.append((list(argv), kwargs))
             if self.model_error is not None:
                 raise self.model_error
-            return subprocess.CompletedProcess(argv, self.model_status, stdout=self.reply, stderr="")
+            reply = self.replies.pop(0) if self.replies else self.reply
+            return subprocess.CompletedProcess(argv, self.model_status, stdout=reply, stderr="")
         self.calls.append(list(argv))
         if self.error is not None:
             raise self.error
@@ -297,7 +299,9 @@ class CleanReplyTest(unittest.TestCase):
             "'net'\n": "net",
             "✳tt-vga": "tt-vga",
             "welland-color-printer": None,
-            "Sure! Here is a name:\nfoo-bar": None,
+            # The model sometimes corrects itself: its last line is its answer.
+            "claude-gsheets-rename\n\nWait, that's over 10 characters. Shortening:\n\ngs-rename\n": "gs-rename",
+            "gs-rename\n\nThat is 9 characters.": None,
             "Fix-Bitly": None,
             "z2m-mqtt": "z2m-mqtt",
             "bit.ly": None,
@@ -399,7 +403,44 @@ class WorkerTest(TmuxTestCase):
         self.assertEqual(self.worker(), 0)
         self.assertEqual(self.worker(), 0)
         self.assertEqual(self.tmux.renames(), [])
-        self.assertEqual(len(self.tmux.model_calls), 1)
+        self.assertEqual(len(self.tmux.model_calls), 2)  # Asked, told why not, never again.
+
+    def test_unusable_reply_is_sent_back_once_with_its_length(self):
+        self.tmux.replies = ["chrome-discord\n", "cr-discord\n"]
+        self.assertEqual(self.worker(), 0)
+        self.assertEqual(self.tmux.name, "✳cr-discord")
+        first, second = (kwargs["input"] for _, kwargs in self.tmux.model_calls)
+        self.assertEqual(first, LONG_TITLE)
+        self.assertTrue(second.startswith(LONG_TITLE + "\n"))
+        self.assertIn("chrome-discord", second)
+        self.assertIn("14 characters", second)
+        self.tmux.name = "bash"
+        self.worker()
+        self.assertEqual(len(self.tmux.model_calls), 2)  # The second answer is what is cached.
+        self.assertEqual(self.tmux.name, "✳cr-discord")
+
+    def test_long_reply_is_cut_before_it_is_sent_back(self):
+        self.tmux.replies = ["x" * 5000 + "\n", "cr-discord\n"]
+        self.worker()
+        second = self.tmux.model_calls[1][1]["input"]
+        self.assertLess(len(second), len(LONG_TITLE) + 400)
+
+    def test_failure_of_the_second_ask_is_not_cached(self):
+        self.tmux.replies = ["chrome-discord\n"]
+        self.tmux.reply = "cr-discord\n"
+        real = twn.ask_model
+        asked = []
+
+        def flaky(text):
+            asked.append(text)
+            return None if len(asked) == 2 else real(text)
+
+        with mock.patch.object(twn, "ask_model", flaky):
+            self.assertEqual(self.worker(), 0)
+            self.assertEqual(self.tmux.renames(), [])
+            self.tmux.replies = ["chrome-discord\n"]
+            self.worker()
+        self.assertEqual(self.tmux.name, "✳cr-discord")
 
     def test_model_failure_is_not_cached(self):
         self.tmux.model_error = subprocess.TimeoutExpired(["claude"], 60.0)

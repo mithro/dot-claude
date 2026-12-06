@@ -244,20 +244,44 @@ MODEL_COMMAND = [
 ]
 
 
+def _last_line(text: str) -> str:
+    lines = text.strip().splitlines()
+    return lines[-1].strip() if lines else ""
+
+
 def clean_reply(text: str) -> str | None:
-    """The name in a model reply, or None if the reply is not a usable name."""
-    name = text.strip().strip("`\"'").removeprefix(MARKER)
+    """The name in a model reply, or None if the reply is not a usable name.
+
+    The reply's last line is taken as its answer: the model sometimes gives a
+    name, notices it is too long and gives another.
+    """
+    name = _last_line(text).strip("`\"'").removeprefix(MARKER)
     return name if valid_name(name) else None
 
 
-def ask_model(title: str) -> str | None:
-    """The model's reply for title, or None if it could not be asked."""
+# How much of an unusable reply is sent back.
+QUOTED_REPLY_CHARS = 40
+
+
+def second_ask(title: str, reply: str) -> str:
+    """What to send the model after reply, which was not a usable name for title."""
+    answer = _last_line(reply)
+    return (
+        f"{title}\n\n"
+        f"You answered `{answer[:QUOTED_REPLY_CHARS]}`, which is {len(answer)} characters. "
+        f"The name must be {TARGET_CHARS} characters or fewer, only a-z, 0-9 and dashes, at most "
+        f"{MAX_WORDS} words. Reply with a shorter name for the title above and nothing else."
+    )
+
+
+def ask_model(text: str) -> str | None:
+    """The model's reply to text (a title), or None if it could not be asked."""
     try:
         # The title goes in on stdin: as an argument, one starting with `-`
         # would be read as an option.
         result = subprocess.run(
             MODEL_COMMAND,
-            input=title,
+            input=text,
             capture_output=True,
             text=True,
             timeout=MODEL_TIMEOUT,
@@ -306,14 +330,31 @@ def cache_name(title: str, name: str | None) -> None:
         _write(path, name or "")
 
 
+def model_name(title: str) -> tuple[bool, str | None]:
+    """(whether the model answered, its name for title; None if it gave no usable one).
+
+    It cannot count, so about a third of first answers are a few characters
+    over. Those are sent back once with their real length.
+    """
+    reply = ask_model(title)
+    if reply is None:
+        return False, None
+    name = clean_reply(reply)
+    if name is None:
+        reply = ask_model(second_ask(title, reply))
+        if reply is None:
+            return False, None
+        name = clean_reply(reply)
+    return True, name
+
+
 def worker(key: str, pane: str, title: str) -> int:
     """Get a name for title from the model and give it to pane's window."""
     answered, name = cached_name(title)
     if not answered:
-        reply = ask_model(title)
-        if reply is None:
+        answered, name = model_name(title)
+        if not answered:
             return 0  # Not cached: a later session with this title asks again.
-        name = clean_reply(reply)
         try:
             cache_name(title, name)
         except OSError:
