@@ -20,6 +20,7 @@ with an unchanged title costs one small file read and runs nothing.
 stdlib only: this runs inside the status line, on every refresh.
 """
 
+import hashlib
 import os
 import pathlib
 import subprocess
@@ -189,3 +190,108 @@ def update(session: object) -> None:
     elif slug and ownable(window_name(pane) or ""):
         start_worker(key, pane, title)
     write_title(key, title)
+
+
+MODEL_TIMEOUT = 60.0
+PROMPT = (
+    "Rewrite the session title as a tmux window name: at most three short lowercase words "
+    f"joined by dashes, {TARGET_CHARS} characters or fewer if possible and never more than "
+    f"{MAX_CHARS}, keep the most distinctive words, abbreviate hard. Reply with the name only."
+)
+# No plugins, hooks, MCP servers, tools or saved session: a few hundred tokens a call.
+MODEL_COMMAND = [
+    "claude",
+    "-p",
+    "--safe-mode",
+    "--model",
+    "haiku",
+    "--tools",
+    "",
+    "--strict-mcp-config",
+    "--no-session-persistence",
+    "--disable-slash-commands",
+    "--system-prompt",
+    PROMPT,
+]
+
+
+def clean_reply(text: str) -> str | None:
+    """The name in a model reply, or None if the reply is not a usable name."""
+    name = text.strip().strip("`\"'").removeprefix(MARKER)
+    return name if valid_name(name) else None
+
+
+def ask_model(title: str) -> str | None:
+    """The model's reply for title, or None if it could not be asked."""
+    try:
+        # The title goes in on stdin: as an argument, one starting with `-`
+        # would be read as an option.
+        result = subprocess.run(
+            MODEL_COMMAND,
+            input=title,
+            capture_output=True,
+            text=True,
+            timeout=MODEL_TIMEOUT,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        sys.stderr.write(result.stderr)
+        return None
+    return result.stdout
+
+
+def _name_file(title: str) -> pathlib.Path | None:
+    directory = state_dir()
+    if directory is None:
+        return None
+    return directory / f"name-{hashlib.sha256(title.encode('utf-8')).hexdigest()[:16]}"
+
+
+def cached_name(title: str) -> tuple[bool, str | None]:
+    """(whether the model has answered for title, the name; None if its answer was refused)."""
+    path = _name_file(title)
+    if path is None:
+        return False, None
+    try:
+        name = path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return False, None
+    return True, name if valid_name(name) else None
+
+
+def cache_name(title: str, name: str | None) -> None:
+    path = _name_file(title)
+    if path is None:
+        return
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(name or "", encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def worker(key: str, pane: str, title: str) -> int:
+    """Get a name for title from the model and give it to pane's window."""
+    answered, name = cached_name(title)
+    if not answered:
+        reply = ask_model(title)
+        if reply is None:
+            return 0  # Not cached: asking may work the next time this title comes up.
+        name = clean_reply(reply)
+        cache_name(title, name)
+    if name is None:
+        return 0  # No usable name: the window stays as it is.
+    if read_title(key) != title:
+        return 0  # The session has been retitled since; that title has its own worker.
+    apply_name(pane, name)
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 4 or argv[0] != "--worker":
+        sys.stderr.write("usage: tmux_window_name.py --worker KEY PANE TITLE\n")
+        return 2
+    return worker(argv[1], argv[2], argv[3])
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -11,7 +11,9 @@ No test runs a real tmux or claude: subprocess is patched throughout.
 Temporary files go under the repository's .tmp/ (gitignored), never /tmp.
 """
 
+import contextlib
 import importlib.util
+import io
 import os
 import pathlib
 import subprocess
@@ -93,8 +95,18 @@ class FakeTmux:
         self.name = name  # None: the pane is gone
         self.error = None
         self.calls = []
+        # The model, reached through `claude -p`.
+        self.reply = "fix-bitly\n"
+        self.model_error = None
+        self.model_status = 0
+        self.model_calls = []  # (argv, kwargs)
 
     def __call__(self, argv, **kwargs):
+        if argv[0] == "claude":
+            self.model_calls.append((list(argv), kwargs))
+            if self.model_error is not None:
+                raise self.model_error
+            return subprocess.CompletedProcess(argv, self.model_status, stdout=self.reply, stderr="")
         self.calls.append(list(argv))
         if self.error is not None:
             raise self.error
@@ -238,6 +250,116 @@ class UpdateTest(TmuxTestCase):
         twn.update({"session_name": "pane gone"})
         self.assertEqual(self.tmux.renames(), [])
         self.popen.assert_not_called()
+
+
+class CleanReplyTest(unittest.TestCase):
+    def test_clean_reply(self):
+        cases = {
+            "fix-bitly\n": "fix-bitly",
+            "`poe-mech`": "poe-mech",
+            '"net"': "net",
+            "'net'\n": "net",
+            "✳tt-vga": "tt-vga",
+            "welland-color-printer": None,
+            "Sure! Here is a name:\nfoo-bar": None,
+            "Fix-Bitly": None,
+            "": None,
+        }
+        for reply, name in cases.items():
+            with self.subTest(reply=reply):
+                self.assertEqual(twn.clean_reply(reply), name)
+
+    def test_prompt_carries_the_limits(self):
+        self.assertIn("10 characters or fewer", twn.PROMPT)
+        self.assertIn("never more than 12", twn.PROMPT)
+
+
+class AskModelTest(TmuxTestCase):
+    def test_sends_title_on_stdin(self):
+        title = "--help me"
+        self.assertEqual(twn.ask_model(title), "fix-bitly\n")
+        ((argv, kwargs),) = self.tmux.model_calls
+        self.assertNotIn(title, argv)
+        self.assertEqual(kwargs["input"], title)
+        self.assertEqual(kwargs["timeout"], twn.MODEL_TIMEOUT)
+        self.assertEqual(argv[:2], ["claude", "-p"])
+        self.assertIn("--safe-mode", argv)
+        self.assertEqual(argv[argv.index("--model") + 1], "haiku")
+        self.assertEqual(argv[argv.index("--tools") + 1], "")
+        self.assertEqual(argv[argv.index("--system-prompt") + 1], twn.PROMPT)
+
+    def test_failures_return_none(self):
+        for error in (subprocess.TimeoutExpired(["claude"], 60.0), FileNotFoundError("claude")):
+            with self.subTest(error=error):
+                self.tmux.model_error = error
+                self.assertIsNone(twn.ask_model("a title"))
+        self.tmux.model_error = None
+        self.tmux.model_status = 1
+        self.assertIsNone(twn.ask_model("a title"))
+
+
+class WorkerTest(TmuxTestCase):
+    KEY = "2542-66"
+
+    def setUp(self):
+        super().setUp()
+        twn.write_title(self.KEY, LONG_TITLE)
+
+    def worker(self, title=LONG_TITLE):
+        return twn.worker(self.KEY, "%66", title)
+
+    def test_applies_model_name(self):
+        self.assertEqual(self.worker(), 0)
+        self.assertEqual(self.tmux.name, "✳fix-bitly")
+
+    def test_uses_cache(self):
+        self.worker()
+        self.tmux.name = "bash"
+        self.worker()
+        self.assertEqual(len(self.tmux.model_calls), 1)
+        self.assertEqual(self.tmux.name, "✳fix-bitly")
+
+    def test_rejected_reply_leaves_window_and_is_cached(self):
+        self.tmux.reply = "welland-color-printer\n"
+        self.assertEqual(self.worker(), 0)
+        self.assertEqual(self.worker(), 0)
+        self.assertEqual(self.tmux.renames(), [])
+        self.assertEqual(len(self.tmux.model_calls), 1)
+
+    def test_model_failure_is_not_cached(self):
+        self.tmux.model_error = subprocess.TimeoutExpired(["claude"], 60.0)
+        self.assertEqual(self.worker(), 0)
+        self.assertEqual(self.tmux.renames(), [])
+        self.tmux.model_error = None
+        self.worker()
+        self.assertEqual(len(self.tmux.model_calls), 2)
+        self.assertEqual(self.tmux.name, "✳fix-bitly")
+
+    def test_stale_title_does_not_rename(self):
+        twn.write_title(self.KEY, "a newer title")
+        self.assertEqual(self.worker(), 0)
+        self.assertEqual(self.tmux.renames(), [])
+
+    def test_manual_name_set_meanwhile(self):
+        self.tmux.name = "my-name"
+        self.assertEqual(self.worker(), 0)
+        self.assertEqual(self.tmux.name, "my-name")
+
+    def test_pane_gone(self):
+        self.tmux.name = None
+        self.assertEqual(self.worker(), 0)
+        self.assertEqual(self.tmux.renames(), [])
+
+    def test_main_runs_the_worker(self):
+        self.assertEqual(twn.main(["--worker", self.KEY, "%66", LONG_TITLE]), 0)
+        self.assertEqual(self.tmux.name, "✳fix-bitly")
+
+    def test_main_rejects_other_arguments(self):
+        for argv in ([], ["--worker"], ["--worker", "a", "b"], ["x", "a", "b", "c"]):
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(twn.main(argv), 2)
+                self.assertIn("usage:", stderr.getvalue())
+        self.assertEqual(self.tmux.model_calls, [])
 
 
 if __name__ == "__main__":
