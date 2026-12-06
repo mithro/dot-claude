@@ -98,7 +98,11 @@ claude -p --safe-mode --model haiku --tools "" --strict-mcp-config
 
 with a timeout. Measured on 2.1.337: about 650 input and 10 output tokens,
 3-5 seconds. The reply must match `[a-z0-9]+(-[a-z0-9]+){0,2}` and be at most 12
-characters. Otherwise, or on any failure or timeout, the window is left
+characters; the reply's last line is taken as the answer. An unusable reply is
+sent back once with its real character count (the model cannot count: over 119
+live sessions on four hosts, 9 of 106 first answers were a character or two
+over, and all 9 second answers were usable). After that, or on any failure or
+timeout, the window is left
 exactly as it is (user's decision: leave it at `bash` rather than apply a
 clumsy or over-long name). The outcome, including a rejection, is cached per
 title, so a title is only ever asked about once. The cache is in the Claude
