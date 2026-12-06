@@ -19,12 +19,19 @@ with an unchanged title costs one small file read and runs nothing. The names
 the model gave are kept in the Claude directory (cache/tmux-window-name), so a
 title is asked about once, reboots included.
 
+tmux_window_name.json, beside this file, lists known abbreviations
+(`wafer.space` is always `ws`). They are put into the title before anything
+else, so they also make titles fit that otherwise would go to the model. The
+file is read only when a title has changed.
+
 stdlib only: this runs inside the status line, on every refresh.
 """
 
 import hashlib
+import json
 import os
 import pathlib
+import re
 import string
 import subprocess
 import sys
@@ -66,6 +73,62 @@ def mechanical_name(title: str) -> str | None:
         return None
     name = "-".join("".join(char if char in LETTERS else " " for char in lowered).split())
     return name if valid_name(name) else None
+
+
+CONFIG_FILE = pathlib.Path(__file__).with_name("tmux_window_name.json")
+
+
+def _short_form(value: object) -> bool:
+    """Whether value can stand in a window name: words of a-z and 0-9, dashes between."""
+    return isinstance(value, str) and all(word and LETTERS.issuperset(word) for word in value.split("-"))
+
+
+def load_abbreviations() -> dict[str, str]:
+    """CONFIG_FILE's `abbreviations`: what to look for in a title, lowercase -> its short form.
+
+    A missing file is no abbreviations. A file or an entry that cannot be
+    used is left out and named on stderr; naming goes on without it.
+    """
+    try:
+        content = CONFIG_FILE.read_bytes()
+    except FileNotFoundError:
+        return {}
+    except OSError as error:
+        sys.stderr.write(f"{CONFIG_FILE}: {error}\n")
+        return {}
+    try:
+        entries = json.loads(content).get("abbreviations", {}).items()
+    except (ValueError, AttributeError) as error:
+        sys.stderr.write(f"{CONFIG_FILE}: not an object with an `abbreviations` object: {error}\n")
+        return {}
+    known = {}
+    for long_form, short in entries:
+        if long_form.strip() and _short_form(short):
+            known[long_form.strip().lower()] = short
+        else:
+            sys.stderr.write(f"{CONFIG_FILE}: abbreviation {long_form!r}: {short!r} left out\n")
+    return known
+
+
+def abbreviate(title: str, known: dict[str, str]) -> tuple[str, list[str]]:
+    """(title with every known long form replaced by its short form, the short forms put in).
+
+    Whole words only, in any case; where two long forms match, the longer one.
+    """
+    if not known:
+        return title, []
+    longest_first = sorted(known, key=len, reverse=True)
+    pattern = re.compile(
+        r"(?<!\w)(?:" + "|".join(re.escape(long_form) for long_form in longest_first) + r")(?!\w)",
+        re.IGNORECASE,
+    )
+    used = set()
+
+    def short(match: re.Match) -> str:
+        used.add(known[match.group().lower()])
+        return known[match.group().lower()]
+
+    return pattern.sub(short, title), sorted(used)
 
 
 def ownable(window_name: str) -> bool:
@@ -206,7 +269,7 @@ def update(session: object) -> None:
     if read_title(key) == title:
         return
     pane = os.environ["TMUX_PANE"]
-    name = mechanical_name(title)
+    name = mechanical_name(abbreviate(title, load_abbreviations())[0])
     if name is not None:
         # Recorded after: a refresh cancelled part way through tries again.
         apply_name(pane, name)
@@ -365,12 +428,23 @@ def model_name(title: str) -> tuple[bool, str | None]:
 MAX_TITLE_CHARS = 200
 
 
+def question(title: str) -> str:
+    """What the model is asked about title: its start, with the known abbreviations in."""
+    short, used = abbreviate(title, load_abbreviations())
+    asked = short[:MAX_TITLE_CHARS]
+    if used:
+        # Otherwise it spells them out again, or shortens them further.
+        kept = ", ".join(f"`{abbreviation}`" for abbreviation in used)
+        asked += f"\n\n(Established short names, keep them exactly as written: {kept}.)"
+    return asked
+
+
 def worker(key: str, pane: str) -> int:
     """Get a name for the pane's recorded title from the model and give it to its window."""
     title = read_title(key)
     if not title:
         return 0
-    asked = title[:MAX_TITLE_CHARS]
+    asked = question(title)
     answered, name = cached_name(asked)
     if not answered:
         answered, name = model_name(asked)

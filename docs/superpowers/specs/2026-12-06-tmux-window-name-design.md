@@ -133,6 +133,20 @@ titles: `9:✳tmux-name-hook` beside a manual `2:tmux-org`. The marker is the
 ownership record, so it survives tmux-resurrect, and typing any name without
 it takes the window back permanently.
 
+**Known abbreviations** (added 2026-12-07, user's request).
+`bin/tmux_window_name.json` holds `{"abbreviations": {"wafer.space": "ws",
+"fpgas.online": "fo", "tiny tapeout": "tt", ...}}`. It sits beside the script, not in the Claude
+directory, so every host gets the same list by pulling. On a changed title,
+and only then, each long form found as a whole word (any case, longest first)
+is replaced by its short form before the fits test, so `wafer.space rebase`
+is `ws-rebase` with no model call. A title that still does not fit goes to
+the model already abbreviated, with a note naming the short forms to keep
+(without it `ws` came back as `wafer` or was dropped). The model's cache goes
+by what it was asked, so changing the list asks again. A short form must be
+made of what a name is made of; an entry that is not, or a file that cannot
+be read, is named on stderr and left out. The title in the state file stays
+as Claude Code sent it.
+
 **Known limits.**
 
 - An auto name can outlive its title: if a window is `✳gsheets-fix` and the
