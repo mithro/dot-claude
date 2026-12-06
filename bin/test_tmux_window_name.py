@@ -234,6 +234,25 @@ class UpdateTest(TmuxTestCase):
         self.assertEqual(state.stat().st_mode & 0o777, 0o700)
         self.assertEqual((state / "2542-66.title").read_text(), "gsheets fix")
 
+    def test_unwritable_state_starts_no_worker(self):
+        # A full runtime directory must not become a model call on every refresh.
+        with mock.patch.object(twn.os, "replace", side_effect=OSError(28, "No space left on device")):
+            for _ in range(3):
+                with self.assertRaises(OSError):
+                    twn.update({"session_name": LONG_TITLE})
+        self.popen.assert_not_called()
+        self.assertEqual(self.tmux.renames(), [])
+        state = self.runtime / "claude-tmux-window-name"
+        self.assertEqual([path.name for path in state.iterdir()], [])
+
+    def test_title_that_is_not_valid_unicode_is_handled_once(self):
+        title = "broken \ud800 title that is far too long to fit"
+        twn.update({"session_name": title})
+        calls = len(self.tmux.calls)
+        twn.update({"session_name": title})
+        self.assertEqual(len(self.tmux.calls), calls)
+        self.popen.assert_called_once()
+
     def test_tmux_failure_renames_nothing(self):
         errors = (
             subprocess.TimeoutExpired(["tmux"], 1.0),
@@ -345,6 +364,15 @@ class WorkerTest(TmuxTestCase):
         self.worker()
         self.assertEqual(len(self.tmux.model_calls), 2)
         self.assertEqual(self.tmux.name, "✳fix-bitly")
+
+    def test_name_is_applied_when_it_cannot_be_cached(self):
+        error = OSError(28, "No space left on device")
+        with mock.patch.object(twn, "cache_name", side_effect=error), contextlib.redirect_stderr(
+            io.StringIO()
+        ) as stderr:
+            self.assertEqual(self.worker(), 0)
+        self.assertEqual(self.tmux.name, "✳fix-bitly")
+        self.assertIn("No space left on device", stderr.getvalue())  # For worker.log.
 
     def test_stale_title_does_not_rename(self):
         twn.write_title(self.KEY, "a newer title")

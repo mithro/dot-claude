@@ -25,6 +25,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import traceback
 
 # Leads every name set here; Claude Code puts the same glyph on its own titles.
 MARKER = "✳"
@@ -98,6 +99,25 @@ def pane_key() -> str | None:
     return f"{fields[-2]}-{pane[1:]}"
 
 
+def _read(path: pathlib.Path) -> str | None:
+    try:
+        # surrogatepass: a title is whatever JSON held, valid Unicode or not.
+        return path.read_text(encoding="utf-8", errors="surrogatepass")
+    except (OSError, ValueError):
+        return None
+
+
+def _write(path: pathlib.Path, text: str) -> None:
+    """Replace path's content in one step, leaving nothing behind on failure."""
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        temporary.write_text(text, encoding="utf-8", errors="surrogatepass")
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
 def _title_file(key: str) -> pathlib.Path | None:
     directory = state_dir()
     return directory / f"{key}.title" if directory else None
@@ -106,21 +126,13 @@ def _title_file(key: str) -> pathlib.Path | None:
 def read_title(key: str) -> str | None:
     """The last title handled for this pane."""
     path = _title_file(key)
-    if path is None:
-        return None
-    try:
-        return path.read_text(encoding="utf-8")
-    except (OSError, ValueError):
-        return None
+    return None if path is None else _read(path)
 
 
 def write_title(key: str, title: str) -> None:
     path = _title_file(key)
-    if path is None:
-        return
-    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    temporary.write_text(title, encoding="utf-8")
-    os.replace(temporary, path)
+    if path is not None:
+        _write(path, title)
 
 
 def _tmux(*args: str) -> str | None:
@@ -183,13 +195,15 @@ def update(session: object) -> None:
         return
     if read_title(key) == title:
         return
+    # Recorded before anything is started: if the state cannot be written,
+    # this raises here and no refresh ever starts a worker it cannot remember.
+    write_title(key, title)
     pane = os.environ["TMUX_PANE"]
     slug = slugify(title)
     if fits(slug):
         apply_name(pane, slug)
     elif slug and ownable(window_name(pane) or ""):
         start_worker(key, pane, title)
-    write_title(key, title)
 
 
 MODEL_TIMEOUT = 60.0
@@ -264,20 +278,16 @@ def cached_name(title: str) -> tuple[bool, str | None]:
     path = _name_file(title)
     if path is None:
         return False, None
-    try:
-        name = path.read_text(encoding="utf-8")
-    except (OSError, ValueError):
+    name = _read(path)
+    if name is None:
         return False, None
     return True, name if valid_name(name) else None
 
 
 def cache_name(title: str, name: str | None) -> None:
     path = _name_file(title)
-    if path is None:
-        return
-    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    temporary.write_text(name or "", encoding="utf-8")
-    os.replace(temporary, path)
+    if path is not None:
+        _write(path, name or "")
 
 
 def worker(key: str, pane: str, title: str) -> int:
@@ -286,9 +296,12 @@ def worker(key: str, pane: str, title: str) -> int:
     if not answered:
         reply = ask_model(title)
         if reply is None:
-            return 0  # Not cached: asking may work the next time this title comes up.
+            return 0  # Not cached: a later session with this title asks again.
         name = clean_reply(reply)
-        cache_name(title, name)
+        try:
+            cache_name(title, name)
+        except OSError:
+            traceback.print_exc()  # To worker.log; the name is still good.
     if name is None:
         return 0  # No usable name: the window stays as it is.
     if read_title(key) != title:

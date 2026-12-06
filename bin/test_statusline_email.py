@@ -122,6 +122,9 @@ class ProfileTestCase(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        # Run inside tmux, main() must not find the developer's window to name.
+        os.environ.pop("TMUX", None)
+        os.environ.pop("TMUX_PANE", None)
 
     def fake_profile(self, body: str = "", exit_code: int = 0, output=PROFILE_LIST):
         """Install a claude-profile that logs each call and prints self.output."""
@@ -188,6 +191,11 @@ class WindowNameTest(ProfileTestCase):
         ), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             status = statusline.main()
         return status, out.getvalue(), err.getvalue()
+
+    def test_sandbox_has_no_tmux(self):
+        # Run inside tmux, no test may be able to reach the developer's real window.
+        self.assertNotIn("TMUX", os.environ)
+        self.assertNotIn("TMUX_PANE", os.environ)
 
     def test_main_passes_session_to_window_naming(self):
         module = mock.Mock()
