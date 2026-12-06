@@ -83,21 +83,31 @@ title handled. Same title: return. No tmux call, no model call.
 2. If the title holds no other letter or digit, and the result is at most
    three words and at most 12 characters (see Width budget), it *fits*: that
    is the name. A title with another letter never fits (`café fix` would
-   become `caf-fix`); it goes to the model.
-3. Otherwise start a detached worker (new session, so a cancelled status line
-   does not kill it) and return. A lock file per pane stops duplicates.
-4. Record the title in the state file.
+   become `caf-fix`); it goes to the model. Apply the name, then record the
+   title in the state file: a refresh cancelled part way through tries again.
+3. Otherwise record the title first, then start a detached worker (new
+   session, so a cancelled status line does not kill it) and return. Recording
+   first is what bounds model calls: a title the state file cannot remember
+   never starts a worker. There is no lock file; two refreshes that overlap
+   within the same few milliseconds could each start one.
 
-**Worker.** Looks the title up in a title-to-name cache; on a miss runs
+A title that is not valid Unicode (a lone surrogate, which JSON allows) is
+ignored. The state file is read and written as bytes, so a title holding `\r`
+compares equal on the next refresh.
+
+**Worker.** Given the pane, it reads the title from the state file (a title
+can hold a NUL or be longer than an argument may be), takes its first 200
+characters and looks them up in a title-to-name cache; on a miss it runs
 
 ```
 claude -p --safe-mode --model haiku --tools "" --strict-mcp-config
        --no-session-persistence --disable-slash-commands
-       --system-prompt <one line> <title>
+       --system-prompt <rules, abbreviations and example names>
 ```
 
-with a timeout. Measured on 2.1.337: about 650 input and 10 output tokens,
-3-5 seconds. The reply must match `[a-z0-9]+(-[a-z0-9]+){0,2}` and be at most 12
+with the title on stdin (as an argument, one starting with `-` would be read
+as an option) and a timeout. Measured on 2.1.337: about 850 input and 10
+output tokens, 3-5 seconds. The reply must match `[a-z0-9]+(-[a-z0-9]+){0,2}` and be at most 12
 characters; the reply's last line is taken as the answer. An unusable reply is
 sent back once with its real character count (the model cannot count: over 119
 live sessions on four hosts, 9 of 106 first answers were a character or two
@@ -105,7 +115,8 @@ over, and all 9 second answers were usable). After that, or on any failure or
 timeout, the window is left
 exactly as it is (user's decision: leave it at `bash` rather than apply a
 clumsy or over-long name). The outcome, including a rejection, is cached per
-title, so a title is only ever asked about once. The cache is in the Claude
+title, so a title is only ever asked about once; the cache key also covers the
+limits and the prompt, so changing either asks again. The cache is in the Claude
 directory (`$CLAUDE_CONFIG_DIR` or `~/.claude`, under
 `cache/tmux-window-name/`, which the repository ignores), not in
 `$XDG_RUNTIME_DIR`: it outlives a reboot, so a restored window keeps the name
@@ -121,6 +132,16 @@ the pane's title has not changed again while it ran.
 titles: `9:✳tmux-name-hook` beside a manual `2:tmux-org`. The marker is the
 ownership record, so it survives tmux-resurrect, and typing any name without
 it takes the window back permanently.
+
+**Known limits.**
+
+- An auto name can outlive its title: if a window is `✳gsheets-fix` and the
+  session is retitled to something the model gives no usable name for, the old
+  marked name stays until the title changes again.
+- State is keyed on the pane alone. Two Claude sessions whose status lines
+  share one `$TMUX_PANE` would overwrite each other's title on every refresh.
+- A tmux timeout or a failed model call is not retried until the title changes.
+- The ownership check and the rename are two tmux calls.
 
 **Un-renamed sessions** use Claude's generated title, which `session_name`
 supplies when there is no custom one. *(My call.)*

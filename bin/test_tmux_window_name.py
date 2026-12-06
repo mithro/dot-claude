@@ -107,10 +107,13 @@ class FakeTmux:
         self.model_error = None
         self.model_status = 0
         self.model_calls = []  # (argv, kwargs)
+        self.on_model = None  # Called during each model call.
 
     def __call__(self, argv, **kwargs):
         if argv[0] == "claude":
             self.model_calls.append((list(argv), kwargs))
+            if self.on_model is not None:
+                self.on_model()
             if self.model_error is not None:
                 raise self.model_error
             reply = self.replies.pop(0) if self.replies else self.reply
@@ -209,7 +212,8 @@ class UpdateTest(TmuxTestCase):
         self.popen.assert_called_once()
         argv = self.popen.call_args.args[0]
         self.assertEqual(argv[1], twn.__file__)
-        self.assertEqual(argv[2:], ["--worker", "2542-66", "%66", LONG_TITLE])
+        # The title is not an argument: it may hold a NUL or be longer than an argv can be.
+        self.assertEqual(argv[2:], ["--worker", "2542-66", "%66"])
         self.assertTrue(self.popen.call_args.kwargs["start_new_session"])
 
     def test_title_with_other_letters_goes_to_the_model(self):
@@ -264,13 +268,42 @@ class UpdateTest(TmuxTestCase):
         state = self.runtime / "claude-tmux-window-name"
         self.assertEqual([path.name for path in state.iterdir()], [])
 
-    def test_title_that_is_not_valid_unicode_is_handled_once(self):
-        title = "broken \ud800 title that is far too long to fit"
-        twn.update({"session_name": title})
-        calls = len(self.tmux.calls)
-        twn.update({"session_name": title})
-        self.assertEqual(len(self.tmux.calls), calls)
-        self.popen.assert_called_once()
+    def test_title_that_is_not_valid_unicode_is_ignored(self):
+        # json.loads accepts a lone surrogate; no file, pipe or argv can carry one.
+        for title in ("broken \ud800 title that is far too long to fit", "ok \udfff"):
+            with self.subTest(title=title):
+                twn.update({"session_name": title})
+        self.assertEqual(self.tmux.calls, [])
+        self.popen.assert_not_called()
+
+    def test_title_with_carriage_return_is_handled_once(self):
+        # Text-mode files turn \r into \n on the way back in: the title would
+        # never compare as unchanged, and every refresh would start a worker.
+        titles = (
+            "A long title with a carriage\rreturn inside it",
+            "another long title\r\nthat needs the model to name it",
+            "one more long title\nwith a plain newline in the middle",
+            "short\rcr",
+            "nul \x00 in a title far too long to be a name",
+        )
+        for title in titles:
+            with self.subTest(title=title):
+                twn.update({"session_name": title})
+                self.assertEqual(twn.read_title("2542-66"), title)
+                calls, workers = len(self.tmux.calls), self.popen.call_count
+                twn.update({"session_name": title})
+                self.assertEqual(len(self.tmux.calls), calls)
+                self.assertEqual(self.popen.call_count, workers)
+        self.assertEqual(self.popen.call_count, 4)
+
+    def test_cancelled_rename_is_tried_again(self):
+        # Claude Code cancels a status line command the next refresh overtakes.
+        self.tmux.error = KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            twn.update({"session_name": "gsheets fix"})
+        self.tmux.error = None
+        twn.update({"session_name": "gsheets fix"})
+        self.assertEqual(self.tmux.name, "✳gsheets-fix")
 
     def test_tmux_failure_renames_nothing(self):
         errors = (
@@ -362,8 +395,8 @@ class WorkerTest(TmuxTestCase):
         super().setUp()
         twn.write_title(self.KEY, LONG_TITLE)
 
-    def worker(self, title=LONG_TITLE):
-        return twn.worker(self.KEY, "%66", title)
+    def worker(self):
+        return twn.worker(self.KEY, "%66")
 
     def test_applies_model_name(self):
         self.assertEqual(self.worker(), 0)
@@ -460,10 +493,42 @@ class WorkerTest(TmuxTestCase):
         self.assertEqual(self.tmux.name, "✳fix-bitly")
         self.assertIn("No space left on device", stderr.getvalue())  # For worker.log.
 
-    def test_stale_title_does_not_rename(self):
-        twn.write_title(self.KEY, "a newer title")
+    def test_title_changed_while_asking_does_not_rename(self):
+        self.tmux.on_model = lambda: twn.write_title(self.KEY, "a newer title")
         self.assertEqual(self.worker(), 0)
+        self.assertEqual(len(self.tmux.model_calls), 1)
         self.assertEqual(self.tmux.renames(), [])
+
+    def test_no_recorded_title_does_nothing(self):
+        (self.runtime / "claude-tmux-window-name" / "2542-66.title").unlink()
+        self.assertEqual(self.worker(), 0)
+        self.assertEqual(self.tmux.model_calls, [])
+        self.assertEqual(self.tmux.calls, [])
+
+    def test_only_the_start_of_a_long_title_is_sent(self):
+        start = "word " * 60
+        self.assertGreater(len(start), twn.MAX_TITLE_CHARS)
+        twn.write_title(self.KEY, start + "one ending " * 5000)
+        self.worker()
+        self.assertEqual(self.tmux.model_calls[0][1]["input"], start[: twn.MAX_TITLE_CHARS])
+        self.assertEqual(self.tmux.name, "✳fix-bitly")
+        # The cache goes by what was asked.
+        twn.write_title(self.KEY, start + "another ending")
+        self.tmux.name = "bash"
+        self.worker()
+        self.assertEqual(len(self.tmux.model_calls), 1)
+        self.assertEqual(self.tmux.name, "✳fix-bitly")
+
+    def test_cache_does_not_outlive_the_rules(self):
+        # A name or a refusal cached under one limit says nothing under another.
+        self.tmux.reply = "abcdefghij-xy\n"  # 13 characters
+        self.worker()
+        self.assertEqual(self.tmux.renames(), [])
+        calls = len(self.tmux.model_calls)
+        with mock.patch.object(twn, "MAX_CHARS", 13):
+            self.worker()
+        self.assertGreater(len(self.tmux.model_calls), calls)
+        self.assertEqual(self.tmux.name, "✳abcdefghij-xy")
 
     def test_manual_name_set_meanwhile(self):
         self.tmux.name = "my-name"
@@ -476,11 +541,11 @@ class WorkerTest(TmuxTestCase):
         self.assertEqual(self.tmux.renames(), [])
 
     def test_main_runs_the_worker(self):
-        self.assertEqual(twn.main(["--worker", self.KEY, "%66", LONG_TITLE]), 0)
+        self.assertEqual(twn.main(["--worker", self.KEY, "%66"]), 0)
         self.assertEqual(self.tmux.name, "✳fix-bitly")
 
     def test_main_rejects_other_arguments(self):
-        for argv in ([], ["--worker"], ["--worker", "a", "b"], ["x", "a", "b", "c"]):
+        for argv in ([], ["--worker"], ["--worker", "a"], ["x", "a", "b"], ["--worker", "a", "b", "c"]):
             with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()) as stderr:
                 self.assertEqual(twn.main(argv), 2)
                 self.assertIn("usage:", stderr.getvalue())

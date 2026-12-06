@@ -104,8 +104,9 @@ def pane_key() -> str | None:
 
 def _read(path: pathlib.Path) -> str | None:
     try:
-        # surrogatepass: a title is whatever JSON held, valid Unicode or not.
-        return path.read_text(encoding="utf-8", errors="surrogatepass")
+        # Bytes, not text: read as text, a \r in a title comes back as \n
+        # and the title never again equals the one Claude Code sends.
+        return path.read_bytes().decode("utf-8")
     except (OSError, ValueError):
         return None
 
@@ -114,7 +115,7 @@ def _write(path: pathlib.Path, text: str) -> None:
     """Replace path's content in one step, leaving nothing behind on failure."""
     temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:
-        temporary.write_text(text, encoding="utf-8", errors="surrogatepass")
+        temporary.write_bytes(text.encode("utf-8"))
         os.replace(temporary, path)
     except BaseException:
         temporary.unlink(missing_ok=True)
@@ -169,18 +170,20 @@ def apply_name(pane: str, name: str) -> bool:
     return True
 
 
-def start_worker(key: str, pane: str, title: str) -> None:
+def start_worker(key: str, pane: str) -> None:
     """Ask the model for a name in a process that outlives this one.
 
     Claude Code cancels a status line command that is still running when the
-    next refresh starts, so the worker gets a session of its own.
+    next refresh starts, so the worker gets a session of its own. It reads
+    the title from the state file: a title may hold a NUL, or be longer than
+    an argument can be.
     """
     directory = state_dir()
     if directory is None:
         return
     with open(directory / "worker.log", "ab") as log:
         subprocess.Popen(
-            [sys.executable, __file__, "--worker", key, pane, title],
+            [sys.executable, __file__, "--worker", key, pane],
             start_new_session=True,
             stdin=subprocess.DEVNULL,
             stdout=log,
@@ -193,20 +196,27 @@ def update(session: object) -> None:
     title = session.get("session_name") if isinstance(session, dict) else None
     if not title or not isinstance(title, str):
         return
+    try:
+        title.encode("utf-8")
+    except UnicodeEncodeError:
+        return  # A lone surrogate, which JSON allows and no file or pipe can carry.
     key = pane_key()
     if key is None or state_dir() is None:
         return
     if read_title(key) == title:
         return
-    # Recorded before anything is started: if the state cannot be written,
-    # this raises here and no refresh ever starts a worker it cannot remember.
-    write_title(key, title)
     pane = os.environ["TMUX_PANE"]
     name = mechanical_name(title)
     if name is not None:
+        # Recorded after: a refresh cancelled part way through tries again.
         apply_name(pane, name)
-    elif any(char.isalnum() for char in title) and ownable(window_name(pane) or ""):
-        start_worker(key, pane, title)
+        write_title(key, title)
+        return
+    # Recorded before anything is started: if the state cannot be written,
+    # this raises here and no refresh ever starts a worker it cannot remember.
+    write_title(key, title)
+    if any(char.isalnum() for char in title) and ownable(window_name(pane) or ""):
+        start_worker(key, pane)
 
 
 MODEL_TIMEOUT = 60.0
@@ -310,7 +320,10 @@ def _name_file(title: str) -> pathlib.Path | None:
         directory.mkdir(parents=True, exist_ok=True)
     except OSError:
         return None
-    return directory / f"name-{hashlib.sha256(title.encode('utf-8')).hexdigest()[:16]}"
+    # The rules are part of the key: an answer given under one limit or
+    # prompt, a refusal included, says nothing under another.
+    rules = f"{MAX_WORDS}\0{MAX_CHARS}\0{PROMPT}\0{title}"
+    return directory / f"name-{hashlib.sha256(rules.encode('utf-8')).hexdigest()[:16]}"
 
 
 def cached_name(title: str) -> tuple[bool, str | None]:
@@ -348,15 +361,23 @@ def model_name(title: str) -> tuple[bool, str | None]:
     return True, name
 
 
-def worker(key: str, pane: str, title: str) -> int:
-    """Get a name for title from the model and give it to pane's window."""
-    answered, name = cached_name(title)
+# How much of a title the model is sent, and so what its answer is cached by.
+MAX_TITLE_CHARS = 200
+
+
+def worker(key: str, pane: str) -> int:
+    """Get a name for the pane's recorded title from the model and give it to its window."""
+    title = read_title(key)
+    if not title:
+        return 0
+    asked = title[:MAX_TITLE_CHARS]
+    answered, name = cached_name(asked)
     if not answered:
-        answered, name = model_name(title)
+        answered, name = model_name(asked)
         if not answered:
             return 0  # Not cached: a later session with this title asks again.
         try:
-            cache_name(title, name)
+            cache_name(asked, name)
         except OSError:
             traceback.print_exc()  # To worker.log; the name is still good.
     if name is None:
@@ -368,10 +389,10 @@ def worker(key: str, pane: str, title: str) -> int:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 4 or argv[0] != "--worker":
-        sys.stderr.write("usage: tmux_window_name.py --worker KEY PANE TITLE\n")
+    if len(argv) != 3 or argv[0] != "--worker":
+        sys.stderr.write("usage: tmux_window_name.py --worker KEY PANE\n")
         return 2
-    return worker(argv[1], argv[2], argv[3])
+    return worker(argv[1], argv[2])
 
 
 if __name__ == "__main__":
