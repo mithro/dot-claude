@@ -7,6 +7,7 @@
 
     uv run --no-project install.py            # show what would be done
     uv run --no-project install.py --apply    # do it
+    uv run --no-project install.py --check    # exit 0 only if nothing to do
 
 ~/.claude is a real directory that Claude Code owns and fills with its own
 state (transcripts, plugins, caches, credentials). Only the files named in
@@ -266,14 +267,30 @@ def install(home, repo, apply, say=print, pids=running_claude_pids):
     return 1 if conflicts else 0
 
 
+def check(home, repo, say=print, pids=running_claude_pids):
+    """Report what is not yet in place. Returns 0 if nothing is, else 1."""
+    lines = []
+    install(home, repo, False, say=lines.append, pids=pids)
+    todo = [line for line in lines if not line.startswith("ok:")]
+    for line in todo:
+        say(line)
+    return 1 if todo else 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description=__doc__.split("\n\n")[0],
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--apply",
         action="store_true",
         help="make the changes (default: only print them)",
+    )
+    mode.add_argument(
+        "--check",
+        action="store_true",
+        help="print what is not in place; exit 0 only if everything is",
     )
     parser.add_argument(
         "--home",
@@ -283,6 +300,8 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     try:
+        if args.check:
+            return check(args.home, REPO)
         status = install(args.home, REPO, args.apply)
     except Refused as exc:
         print(f"install.py: refused: {exc}", file=sys.stderr)

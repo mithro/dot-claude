@@ -247,6 +247,42 @@ class MigrationTest(InstallTestCase):
         self.assertEqual(self.claude.resolve(), elsewhere.resolve())
 
 
+class CheckTest(InstallTestCase):
+    def run_check(self):
+        return install.check(
+            self.home, self.repo, say=self.lines.append, pids=no_claude
+        )
+
+    def test_installed_is_quiet_and_zero(self):
+        self.run_install()
+        self.lines.clear()
+        self.assertEqual(self.run_check(), 0)
+        self.assertEqual(self.lines, [])
+
+    def test_fresh_machine_is_nonzero(self):
+        self.assertEqual(self.run_check(), 1)
+        self.assertFalse(self.claude.exists())
+
+    def test_legacy_layout_is_nonzero_and_unchanged(self):
+        self.make_legacy()
+        self.assertEqual(self.run_check(), 1)
+        self.assertTrue(self.claude.is_symlink())
+        self.assertTrue((self.repo / "projects").exists())
+
+    def test_one_missing_link_is_named(self):
+        self.run_install()
+        (self.claude / "CLAUDE.md").unlink()
+        self.lines.clear()
+        self.assertEqual(self.run_check(), 1)
+        self.assertEqual(len(self.lines), 1)
+        self.assertIn("CLAUDE.md", self.lines[0])
+
+    def test_conflict_is_nonzero(self):
+        self.claude.mkdir()
+        (self.claude / "settings.json").write_text("mine\n")
+        self.assertEqual(self.run_check(), 1)
+
+
 class RunningClaudeTest(unittest.TestCase):
     def test_finds_a_process_named_claude(self):
         TMP_ROOT.mkdir(exist_ok=True)
