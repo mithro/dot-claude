@@ -44,11 +44,13 @@ class RulesTest(unittest.TestCase):
             "bit.ly fix": "bit-ly-fix",
             "abc-sheet-fix": None,  # 13 chars
             "a b c d": None,  # 4 words
-            # Letters and digits a name cannot hold: the model's to shorten.
-            "g2n ping": None,
-            "ng-sw-lib-#19": None,
+            "g2n ping": "g2n-ping",
+            "Run #2": "run-2",
+            "ng-sw-lib-#19": None,  # 4 words
+            # Letters a name cannot hold: the model's to shorten.
             "café fix": None,
             "АльфаРомео": None,
+            "x² fit": None,
             "???": None,
             "": None,
         }
@@ -57,7 +59,7 @@ class RulesTest(unittest.TestCase):
                 self.assertEqual(twn.mechanical_name(title), name)
 
     def test_valid_name(self):
-        for good in ("net", "tt-vga-cap", "abc-ping-fix"):
+        for good in ("net", "tt-vga-cap", "abc-ping-fix", "g2n-ping", "apt-503", "2024"):
             with self.subTest(good=good):
                 self.assertTrue(twn.valid_name(good))
         for bad in (
@@ -71,7 +73,7 @@ class RulesTest(unittest.TestCase):
             "welland-color-printer",
             "✳x",
             "a\n",
-            "g2n-ping",
+            "x²",
             "f.o-bom",
             "bit_ly",
             "café",
@@ -208,8 +210,8 @@ class UpdateTest(TmuxTestCase):
         self.assertEqual(argv[2:], ["--worker", "2542-66", "%66", LONG_TITLE])
         self.assertTrue(self.popen.call_args.kwargs["start_new_session"])
 
-    def test_title_with_digits_goes_to_the_model(self):
-        twn.update({"session_name": "g2n ping"})
+    def test_title_with_other_letters_goes_to_the_model(self):
+        twn.update({"session_name": "café fix"})
         self.assertEqual(self.tmux.renames(), [])
         self.popen.assert_called_once()
 
@@ -297,9 +299,9 @@ class CleanReplyTest(unittest.TestCase):
             "welland-color-printer": None,
             "Sure! Here is a name:\nfoo-bar": None,
             "Fix-Bitly": None,
-            "z2m-mqtt": None,
-            "apt-503": None,
+            "z2m-mqtt": "z2m-mqtt",
             "bit.ly": None,
+            "café": None,
             "": None,
         }
         for reply, name in cases.items():
@@ -313,9 +315,8 @@ class CleanReplyTest(unittest.TestCase):
         self.assertIn("over 10", twn.PROMPT)
         self.assertNotIn("12", twn.PROMPT)
 
-    def test_prompt_rules_out_digits(self):
-        self.assertIn("letters a-z only", twn.PROMPT)
-        self.assertIn("no digits", twn.PROMPT)
+    def test_prompt_names_the_characters(self):
+        self.assertIn("only the letters a-z and digits", twn.PROMPT)
 
     def test_prompt_examples_are_names_it_may_return(self):
         examples = twn.PROMPT.split("Examples of good names: ")[1].split(".\n")[0].split(", ")

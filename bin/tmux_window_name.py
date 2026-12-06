@@ -4,7 +4,7 @@ Called by statusline-email.py on every status line refresh, with the session
 JSON Claude Code pipes in. `session_name` there is the `/rename` (or `--name`)
 title when one is set and Claude's generated title otherwise.
 
-A window name is at most MAX_WORDS words of a-z joined by dashes, nothing
+A window name is at most MAX_WORDS words of a-z and 0-9 joined by dashes, nothing
 else, and at most MAX_CHARS characters, so that windows 0-9 fit across a 192
 column status bar (11 columns per name on average, marker included; the
 arithmetic is in docs/superpowers/specs/2026-12-06-tmux-window-name-design.md).
@@ -42,7 +42,7 @@ DEFAULT_NAMES = frozenset({"bash", "zsh", "sh", "claude", "claude-resume"})
 
 
 # All a name is made of, with dashes between the words.
-LETTERS = frozenset(string.ascii_lowercase)
+LETTERS = frozenset(string.ascii_lowercase + string.digits)
 
 
 def valid_name(name: str) -> bool:
@@ -58,8 +58,8 @@ def valid_name(name: str) -> bool:
 def mechanical_name(title: str) -> str | None:
     """The name title makes as it stands, or None if it has to be shortened.
 
-    A title holding a digit or a letter outside a-z is not cut down here:
-    `g2n ping` would become `g-n-ping`. Shortening is the model's job.
+    A title holding a letter or digit a name cannot hold is not cut down
+    here: `café fix` would become `caf-fix`. Rewording is the model's job.
     """
     lowered = title.lower()
     if any(char.isalnum() and char not in LETTERS for char in lowered):
@@ -217,14 +217,14 @@ MODEL_TIMEOUT = 60.0
 PROMPT = f"""\
 You name tmux windows. Given a session title, reply with a window name and nothing else.
 
-Rules: lowercase letters a-z only, no digits and no other characters (drop a digit or spell the \
-word another way); one to {MAX_WORDS} words joined by dashes; {TARGET_CHARS} characters at most \
+Rules: only the letters a-z and digits, lowercase, no dots or other characters; one to \
+{MAX_WORDS} words joined by dashes; {TARGET_CHARS} characters at most \
 in total, dashes included. Two short words usually beat three. Keep the most distinctive words, \
 drop generic ones (fix, error, project, extension, research) unless there is room, and abbreviate \
 hard like a sysadmin would: cfg, doc, ext, yt, gh, cr, db, net, mech, dims.
 
-Examples of good names: ws-gst, tt-vga-cap, zig-mqtt, rpi-boot, kdump, dns-fix, bitly-fix, \
-yt-tracker, poe-dims, apt-err.
+Examples of good names: ws-gst, tt-vga-cap, z2m-mqtt, rpi-boot, kdump, dns-fix, bitly-fix, \
+yt-tracker, poe-dims, apt-503.
 
 Count the characters before replying. If the name is over {TARGET_CHARS}, shorten it again."""
 # No plugins, hooks, MCP servers, tools or saved session: a few hundred tokens a call.
