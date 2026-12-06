@@ -14,8 +14,16 @@ automatically, and it is also the only record of ownership: a window is
 renamed only while its name is a shell default or starts with MARKER. Give a
 window any other name and it is never touched again.
 
+The last title handled for each pane is kept in $XDG_RUNTIME_DIR, so a refresh
+with an unchanged title costs one small file read and runs nothing.
+
 stdlib only: this runs inside the status line, on every refresh.
 """
+
+import os
+import pathlib
+import subprocess
+import sys
 
 # Leads every name set here; Claude Code puts the same glyph on its own titles.
 MARKER = "✳"
@@ -58,3 +66,126 @@ def fits(slug: str) -> bool:
 def ownable(window_name: str) -> bool:
     """Whether a window with this name is ours to rename."""
     return window_name in DEFAULT_NAMES or window_name.startswith(MARKER)
+
+
+STATE_DIR_NAME = "claude-tmux-window-name"
+TMUX_TIMEOUT = 1.0
+
+
+def state_dir() -> pathlib.Path | None:
+    """Our directory in $XDG_RUNTIME_DIR, or None when there is nowhere to keep state."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime:
+        return None
+    path = pathlib.Path(runtime) / STATE_DIR_NAME
+    try:
+        path.mkdir(mode=0o700, exist_ok=True)
+    except OSError:
+        return None
+    return path
+
+
+def pane_key() -> str | None:
+    """`<tmux server pid>-<pane number>`: this pane, on this tmux server."""
+    # $TMUX is `socket path,server pid,session id`; $TMUX_PANE is `%<number>`.
+    fields = os.environ.get("TMUX", "").split(",")
+    pane = os.environ.get("TMUX_PANE", "")
+    if len(fields) < 2 or not fields[-2].isdigit():
+        return None
+    if not pane.startswith("%") or not pane[1:].isdigit():
+        return None
+    return f"{fields[-2]}-{pane[1:]}"
+
+
+def _title_file(key: str) -> pathlib.Path | None:
+    directory = state_dir()
+    return directory / f"{key}.title" if directory else None
+
+
+def read_title(key: str) -> str | None:
+    """The last title handled for this pane."""
+    path = _title_file(key)
+    if path is None:
+        return None
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+
+
+def write_title(key: str, title: str) -> None:
+    path = _title_file(key)
+    if path is None:
+        return
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(title, encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def _tmux(*args: str) -> str | None:
+    """A tmux command's output, or None if it failed. The server is the one in $TMUX."""
+    try:
+        result = subprocess.run(
+            ["tmux", *args],
+            capture_output=True,
+            text=True,
+            timeout=TMUX_TIMEOUT,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def window_name(pane: str) -> str | None:
+    """The name of the window holding pane, or None if tmux cannot say."""
+    output = _tmux("display-message", "-p", "-t", pane, "#{window_name}")
+    return None if output is None else output.rstrip("\n")
+
+
+def apply_name(pane: str, name: str) -> bool:
+    """Name pane's window MARKER + name, if the window is ours to rename."""
+    current = window_name(pane)
+    if current is None or not ownable(current):
+        return False
+    if current != MARKER + name:
+        _tmux("rename-window", "-t", pane, MARKER + name)
+    return True
+
+
+def start_worker(key: str, pane: str, title: str) -> None:
+    """Ask the model for a name in a process that outlives this one.
+
+    Claude Code cancels a status line command that is still running when the
+    next refresh starts, so the worker gets a session of its own.
+    """
+    directory = state_dir()
+    if directory is None:
+        return
+    with open(directory / "worker.log", "ab") as log:
+        subprocess.Popen(
+            [sys.executable, __file__, "--worker", key, pane, title],
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+        )
+
+
+def update(session: object) -> None:
+    """Bring the window's name in line with the session's title, if it changed."""
+    title = session.get("session_name") if isinstance(session, dict) else None
+    if not title or not isinstance(title, str):
+        return
+    key = pane_key()
+    if key is None or state_dir() is None:
+        return
+    if read_title(key) == title:
+        return
+    pane = os.environ["TMUX_PANE"]
+    slug = slugify(title)
+    if fits(slug):
+        apply_name(pane, slug)
+    elif slug and ownable(window_name(pane) or ""):
+        start_worker(key, pane, title)
+    write_title(key, title)
