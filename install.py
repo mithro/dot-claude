@@ -57,6 +57,7 @@ KEEP = {
     ".tmp",  # scratch directory of the tests
     "tmp",  # scratch directory of sessions working on this repository
     ".ruff_cache",
+    "__pycache__",  # bytecode of install.py itself, when something imports it
 }
 
 STAGING_NAME = ".claude.migrating"
