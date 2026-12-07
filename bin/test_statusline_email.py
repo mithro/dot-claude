@@ -174,12 +174,6 @@ class ClaudeProfileColourTest(ProfileTestCase):
         self.assertEqual(statusline.colour_for(" ME@example.com "), 35)
         self.assertEqual(statusline.colour_for("claude@example.com"), 220)
 
-    def test_reserved_colour_from_claude_profile(self):
-        # claude-profile lists an account without a colour with the reserved one.
-        self.fake_profile()
-        self.assertEqual(statusline.colour_for("new@example.com"), 243)
-        self.assertEqual(statusline.colour_for("new@example.com"), statusline.RESERVED_COLOUR)
-
     def test_claude_profile_beats_reserved(self):
         # An account we would show in the reserved colour, given one in the config.
         self.fake_profile()

@@ -116,7 +116,7 @@ Where the user sees the nested display:
   and a `vncviewer localhost::59NN` line, and where the password file is.
   Give the user those lines as printed, never the password.
 
-## Theme (`theme:` in `start` and `status`)
+## Theme (`theme:` in `start`, `check` and `status`)
 
 `start` installs the Chrome's colour theme itself, each time it starts a
 stopped Chrome. Never load it by hand at `chrome://extensions`.
@@ -125,13 +125,14 @@ stopped Chrome. Never load it by hand at `chrome://extensions`.
 |---|---|
 | `theme: ok` | nothing |
 | `theme: missing (seed colour)` | nothing: it was started with `--seed-colour` on purpose |
-| `theme: missing` | keep working (it runs in Chrome's own colours), and act on the warning `start NAME` prints with it |
+| `theme: missing` | keep working (it runs in Chrome's own colours), and act on the warning `start NAME` or `check NAME` prints with it (`status` prints the line only) |
 
 The warnings with `theme: missing`:
 
 - **`NAME does not have its colour theme; ... stop NAME and start it
   again`**: the Chrome was already running, started without the theme (by
-  an older claude-chrome) or with another theme picked in it since. The
+  an older claude-chrome, or when its files were missing) or with another
+  theme picked in it since. The
   theme comes with its next stop and start. Stopping is the user's
   decision: tell them, and only with their yes `claude-chrome stop NAME`,
   then `start NAME`.
@@ -145,12 +146,16 @@ The warnings with `theme: missing`:
   the user's and not writable by their group or by everyone (and the
   manifest is a regular file). The warning names the path and what is
   wrong. Give it to the user as printed: the fix is theirs (`chmod go-w
-  PATH` if the files are theirs and as they left them), then stop and
-  start again.
+  PATH` only when the reason is that the path can be written by its group
+  or by everyone; another owner, a full disk or a wrong kind of file
+  needs something else). Once it is fixed the theme comes with the next
+  stop and start, again only with their yes.
 
 `start NAME --seed-colour` is for a profile that cannot take the
 extension: Chrome's own (muted) seed colour instead, until a `start`
-without the flag finds the Chrome stopped.
+without the flag finds the Chrome stopped. Like the theme, it takes
+effect only when `start` launches a stopped Chrome: a running one is left
+as it is.
 
 ## File dialogs
 
@@ -160,7 +165,8 @@ one in a Chrome started any other way: it opens on the user's desktop.
 
 `windows NAME` finds the GTK 4 chooser. Click **Home** in its sidebar
 first (in its Recent view a typed path is ignored), then `key NAME ctrl+l`,
-type the path, `Return`.
+type the path, `Return`; a folder chooser then still needs its **Open**
+(or **Select**) button clicked.
 
 ## Relaunched Chrome
 
