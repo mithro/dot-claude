@@ -52,7 +52,7 @@ browser meanwhile.
 |---|---|
 | `start [NAME] [--fresh\|--profile DIR]` | get a working, granted Chrome (also repairs a hung or suspended one) |
 | `list [--json]` | every Chrome user-data-dir on the host, with its sign-in and running browser (read only) |
-| `status [NAME]` / `check [NAME]` | what runs, deviceId, `theme: ok\|missing`, grants / revalidate and re-grant |
+| `status [NAME]` / `check [NAME]` | what runs, deviceId, `theme:` (see "Theme"), grants / revalidate and re-grant |
 | `screenshot NAME -o shot.png [--window]` | see the nested display, then Read the PNG |
 | `click NAME X Y [--window]`, `type NAME TEXT`, `key NAME ctrl+l Return` | drive Chrome's own UI (dialogs, `chrome://` pages); only NAME's windows |
 | `windows NAME [--all]` | NAME's windows, topmost first, with geometry |
@@ -116,22 +116,57 @@ Where the user sees the nested display:
   and a `vncviewer localhost::59NN` line, and where the password file is.
   Give the user those lines as printed, never the password.
 
-## Theme (`theme: missing`)
+## Theme (`theme:` in `start`, `check` and `status`)
 
-Load the colour theme once per Chrome, yourself:
+`start` installs the Chrome's colour theme itself, each time it starts a
+stopped Chrome. Never load it by hand at `chrome://extensions`.
 
-1. `key NAME ctrl+l`, `type NAME chrome://extensions`, `key NAME Return`.
-2. Screenshot; turn on Developer mode; click **Load unpacked**.
-3. `windows NAME` finds the GTK 4 folder chooser. Click **Home** in its
-   sidebar first (in its Recent view a typed path is ignored), then
-   `key NAME ctrl+l`, type the theme directory `start` named, `Return`, Open.
+| Line | You |
+|---|---|
+| `theme: ok` | nothing |
+| `theme: missing (seed colour)` | nothing: it was started with `--seed-colour` on purpose |
+| `theme: missing` | keep working (it runs in Chrome's own colours), and act on the warning `start NAME` or `check NAME` prints with it (`status` prints the line only) |
 
-A profile that cannot take the extension: `start NAME --seed-colour`
-writes Chrome's own (muted) seed colour instead.
+The warnings with `theme: missing`:
 
-File dialogs (Load unpacked, uploads, Save as) open inside the nested
+- **`NAME does not have its colour theme; ... stop NAME and start it
+  again`**: the Chrome was already running, started without the theme (by
+  an older claude-chrome, or when its files were missing) or with another
+  theme picked in it since. The
+  theme comes with its next stop and start. Stopping is the user's
+  decision: tell them, and only with their yes `claude-chrome stop NAME`,
+  then `start NAME`.
+- **`... and it cannot be installed: REASON`**, or from the `start` that
+  launched the Chrome **`the colour theme is not installed ...`** or
+  **`could not write the theme extension ...`**: a restart would not help.
+  Chrome loads the theme as an extension at every start from
+  `~/.local/share/claude-chrome/themes/<account>/` (`purpose-<name>/` for
+  a purpose Chrome with its own colour), so `start` installs it only when
+  the themes directory, the theme's directory and its `manifest.json` are
+  the user's and not writable by their group or by everyone (and the
+  manifest is a regular file). The warning names the path and what is
+  wrong. Give it to the user as printed: the fix is theirs (`chmod go-w
+  PATH` only when the reason is that the path can be written by its group
+  or by everyone; another owner, a full disk or a wrong kind of file
+  needs something else). Once it is fixed the theme comes with the next
+  stop and start, again only with their yes.
+
+`start NAME --seed-colour` is for a profile that cannot take the
+extension: Chrome's own (muted) seed colour instead, until a `start`
+without the flag finds the Chrome stopped. Like the theme, it takes
+effect only when `start` launches a stopped Chrome: a running one is left
+as it is.
+
+## File dialogs
+
+File dialogs (uploads, Save as, Load unpacked) open inside the nested
 display only because of claude-chrome's filtered session bus. Never trigger
 one in a Chrome started any other way: it opens on the user's desktop.
+
+`windows NAME` finds the GTK 4 chooser. Click **Home** in its sidebar
+first (in its Recent view a typed path is ignored), then `key NAME ctrl+l`,
+type the path, `Return`; a folder chooser then still needs its **Open**
+(or **Select**) button clicked.
 
 ## Relaunched Chrome
 

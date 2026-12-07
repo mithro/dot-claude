@@ -37,44 +37,54 @@ def load_statusline():
 statusline = load_statusline()
 
 
-class FallbackHashTest(unittest.TestCase):
+class ReservedColourTest(unittest.TestCase):
+    """Without claude-profile: a pinned account's colour, else the reserved one."""
+
     def setUp(self):
         # No claude-profile here: never run the real one or touch the real cache.
         patcher = mock.patch.object(statusline, "profile_colours", return_value={})
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def test_fnv1a_32_reference_values(self):
-        self.assertEqual(statusline.fnv1a_32(b""), 0x811C9DC5)
-        self.assertEqual(statusline.fnv1a_32(b"a"), 0xE40C292C)
-        self.assertEqual(statusline.fnv1a_32(b"foobar"), 0xBF9CF968)
+    def test_reserved_colour_is_claude_profiles(self):
+        # claude-profile README, "Colours and Chromes", "Accounts without a
+        # colour"; internal/colour/colour.go, ReservedXterm.
+        self.assertEqual(statusline.RESERVED_COLOUR, 243)
+        self.assertTrue(statusline.valid_xterm(statusline.RESERVED_COLOUR))
 
-    def test_matches_claude_profile_readme_examples(self):
-        # claude-profile README, "Colours and Chromes": with no colours configured.
-        examples = {
-            "me@example.com": 170,
-            "claude@example.com": 220,
-            "claude@example.org": 204,
-            "a@example.com": 118,
-        }
-        for email, xterm in examples.items():
+    def test_unconfigured_account_gets_the_reserved_colour(self):
+        # The old rule hashed these onto 170, 220, 204 and 118.
+        for email in ("me@example.com", "claude@example.com", "claude@example.org", "a@example.com"):
             with self.subTest(email=email):
-                self.assertEqual(statusline.fallback_colour(email), xterm)
+                self.assertEqual(statusline.colour_for(email), 243)
 
-    def test_trims_and_lower_cases(self):
-        self.assertEqual(statusline.fallback_colour("  Me@Example.COM \n"), 170)
+    def test_two_unconfigured_accounts_get_the_same_colour(self):
+        first = statusline.colour_for("me@example.com")
+        second = statusline.colour_for("claude@example.org")
+        self.assertEqual(first, second)
+        self.assertEqual(first, statusline.RESERVED_COLOUR)
 
-    def test_pinned_wins_over_fallback(self):
+    def test_whole_status_line_for_an_unconfigured_account(self):
+        self.assertEqual(statusline.coloured("me@example.com"), "\033[38;5;243m(me@example.com)\033[0m")
+
+    def test_pinned_wins_over_reserved(self):
         for email, xterm in statusline.PINNED_COLOURS.items():
             with self.subTest(email=email):
                 self.assertEqual(statusline.colour_for(email.upper()), xterm)
 
-    def test_fallback_palette_shares_nothing_with_pinned(self):
-        self.assertFalse(set(statusline.FALLBACK_COLOURS) & set(statusline.PINNED_COLOURS.values()))
+    def test_no_pinned_account_has_the_reserved_colour(self):
+        # claude-profile refuses a configured colour whose xterm is 243, so an
+        # account shown in it is always one without a colour.
+        self.assertNotIn(statusline.RESERVED_COLOUR, statusline.PINNED_COLOURS.values())
+
+    def test_the_hash_and_the_palette_are_gone(self):
+        for name in ("FALLBACK_COLOURS", "fallback_colour", "fnv1a_32"):
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(statusline, name))
 
 
 PROFILE_LIST = {
-    "accounts": ["me@example.com", "claude@example.com"],
+    "accounts": ["me@example.com", "claude@example.com", "new@example.com"],
     "account_details": [
         {
             "email": "me@example.com",
@@ -84,6 +94,12 @@ PROFILE_LIST = {
         {
             "email": "Claude@Example.com",
             "color": {"light": "#a68a00", "dark": "#ffd700", "xterm": 220},
+            "color_source": "config",
+        },
+        {
+            # An account without a configured colour: the reserved colour.
+            "email": "new@example.com",
+            "color": {"light": "#767676", "dark": "#767676", "xterm": 243},
             "color_source": "fallback",
         },
     ],
@@ -157,6 +173,11 @@ class ClaudeProfileColourTest(ProfileTestCase):
         self.fake_profile()
         self.assertEqual(statusline.colour_for(" ME@example.com "), 35)
         self.assertEqual(statusline.colour_for("claude@example.com"), 220)
+
+    def test_claude_profile_beats_reserved(self):
+        # An account we would show in the reserved colour, given one in the config.
+        self.fake_profile()
+        self.assertNotEqual(statusline.colour_for("me@example.com"), statusline.RESERVED_COLOUR)
 
     def test_claude_profile_beats_pinned(self):
         pinned = next(iter(statusline.PINNED_COLOURS))
@@ -232,12 +253,13 @@ class WindowNameTest(ProfileTestCase):
 
 
 class FallbackPathTest(ProfileTestCase):
-    """Each way claude-profile can let us down ends at PINNED_COLOURS, then the hash."""
+    """Each way claude-profile can let us down ends at PINNED_COLOURS, then the reserved colour."""
 
     def assert_falls_back(self):
         pinned, pinned_colour = next(iter(statusline.PINNED_COLOURS.items()))
         self.assertEqual(statusline.colour_for(pinned), pinned_colour)
-        self.assertEqual(statusline.colour_for("me@example.com"), 170)
+        self.assertEqual(statusline.colour_for("me@example.com"), 243)
+        self.assertEqual(statusline.colour_for("claude@example.org"), 243)
 
     def test_missing(self):
         self.assert_falls_back()
@@ -300,7 +322,7 @@ class FallbackPathTest(ProfileTestCase):
 
     def test_internal_error_does_not_escape(self):
         with mock.patch.object(statusline, "profile_colours", side_effect=RuntimeError("bug")):
-            self.assertEqual(statusline.colour_for("me@example.com"), 170)
+            self.assertEqual(statusline.colour_for("me@example.com"), 243)
 
 
 class CacheTest(ProfileTestCase):
@@ -418,7 +440,7 @@ class CacheTest(ProfileTestCase):
         for bad in (5, 300, -1, True, "99"):
             with self.subTest(bad=bad):
                 self.cache().write_text(self.fresh_cache_text({"me@example.com": bad}))
-                self.assertEqual(statusline.colour_for("me@example.com"), 170)
+                self.assertEqual(statusline.colour_for("me@example.com"), 243)
 
     def temp_cache(self) -> pathlib.Path:
         return self.runtime / f".{statusline.CACHE_NAME}.{os.getpid()}"
