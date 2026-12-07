@@ -3,10 +3,16 @@
 # requires-python = ">=3.10"
 # dependencies = []
 # ///
-"""Claude Code status line: the logged-in claude.ai account, then the cwd.
+"""Claude Code status line: the logged-in claude.ai account, the profile, the cwd.
 
-Prints e.g. `(me@mith.ro) /home/tim/local`. The working directory
+Prints e.g. `(me@mith.ro / work) /home/tim/local`. The working directory
 comes from the session JSON on stdin (workspace.current_dir, then cwd).
+
+The profile is claude-profile's name for the config directory the session
+runs in: $CLAUDE_PROFILE, which claude-profile sets in a session it starts,
+else the directory's name without its `.claude-` (`~/.claude-work` is `work`,
+`~/.claude` is `default`). One account can be logged in to several profiles,
+so the account alone does not say which settings and plugins are loaded.
 
 Claude Code pipes session JSON to a status line command on stdin, but that
 JSON does not carry the account. The login is stored in ~/.claude.json (or
@@ -258,8 +264,29 @@ def colour_for(email: str) -> int:
     return RESERVED_COLOUR
 
 
-def coloured(email: str) -> str:
-    return f"\033[38;5;{colour_for(email)}m({email})\033[0m"
+def coloured(email: str, profile: str = "") -> str:
+    """`(email)`, or `(email / profile)`, in the account's colour."""
+    label = f"{email} / {profile}" if profile else email
+    return f"\033[38;5;{colour_for(email)}m({label})\033[0m"
+
+
+def printable(name: str) -> str:
+    """`name` with control characters dropped, so it cannot move the cursor."""
+    return "".join(ch for ch in name if ch.isprintable())
+
+
+def profile_name() -> str:
+    """claude-profile's name for the profile this session runs in."""
+    name = printable(os.environ.get("CLAUDE_PROFILE", "")).strip()
+    if name:
+        return name
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+    if not config_dir:
+        return "default"
+    base = printable(pathlib.Path(config_dir).name)
+    if base == ".claude":
+        return "default"
+    return base.removeprefix(".claude-") or UNKNOWN
 
 
 def config_file() -> pathlib.Path:
@@ -311,8 +338,11 @@ def account_part() -> str:
         config = None
     account = config.get("oauthAccount") if isinstance(config, dict) else None
     email = account.get("emailAddress") if isinstance(account, dict) else None
+    profile = profile_name()
     # An unknown account is uncoloured, so it cannot pass for a real one.
-    return coloured(email) if email and isinstance(email, str) else f"({UNKNOWN})"
+    if email and isinstance(email, str):
+        return coloured(email, profile)
+    return f"({UNKNOWN} / {profile})"
 
 
 def name_window(session: object) -> None:
