@@ -214,6 +214,18 @@ class AbbreviateTest(unittest.TestCase):
     def test_shipped_config(self):
         known = twn.load_abbreviations()
         self.assertEqual(twn.abbreviate("wafer.space, fpgas-online", known), ("ws, fo", ["fo", "ws"]))
+        for title in (
+            "tinytapeouts, Tiny Tapeouts",
+            "fpgas online, fpgasonline",
+            "Wafer Space, waferspace",
+            "wafer.spaces, FPGAs.Onlines",
+        ):
+            with self.subTest(title=title):
+                short, used = twn.abbreviate(title, known)
+                self.assertEqual(len(used), 1 if "FPGAs" not in title else 2)
+                self.assertRegex(short, r"^(tt|fo|ws), (tt|fo|ws)$")
+        # Still whole words, and one separator at most.
+        self.assertEqual(twn.abbreviate("wafer  space, tinytapeoutss", known)[1], [])
         self.assertEqual(
             twn.abbreviate("Tiny Tapeout boards at tinytapeout.fpgas.online", known),
             ("tt boards at tt.fo", ["fo", "tt"]),

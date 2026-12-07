@@ -134,11 +134,11 @@ ownership record, so it survives tmux-resurrect, and typing any name without
 it takes the window back permanently.
 
 **Known abbreviations** (added 2026-12-07, user's request).
-`bin/tmux_window_name.json` holds `{"abbreviations": {"wafer.space": "ws",
-"fpgas.online": "fo", "tiny.?tapeout": "tt"}}`. It sits beside the script,
+`bin/tmux_window_name.json` holds `{"abbreviations": {"wafer.?spaces?": "ws",
+"fpgas.?onlines?": "fo", "tiny.?tapeouts?": "tt"}}`. It sits beside the script,
 not in the Claude directory, so every host gets the same list by pulling. Each
 long form is a regular expression (user's request), matched in any case and
-only as a whole word; an unescaped `.` is any character, so `fpgas.online`
+only as a whole word; an unescaped `.` is any character, so `fpgas.?onlines?`
 also covers `fpgas-online`. On a changed title, and only then, the title is
 gone through once, left to right, and each match is replaced by its short form
 before the fits test, so `wafer.space rebase` is `ws-rebase` with no model

@@ -1,7 +1,7 @@
 {
   "abbreviations": {
-    "fpgas.online": "fo",
-    "tiny.?tapeout": "tt",
-    "wafer.space": "ws"
+    "fpgas.?onlines?": "fo",
+    "tiny.?tapeouts?": "tt",
+    "wafer.?spaces?": "ws"
   }
 }
