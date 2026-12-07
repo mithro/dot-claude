@@ -331,6 +331,14 @@ def migrate(
     say(f"  moved {len(moved)} entries; {claude_dir} is now a directory")
 
 
+def linked_parent(path):
+    """The nearest directory above `path` that is a symlink, else `path`."""
+    for parent in path.parents:
+        if parent.is_symlink():
+            return parent
+    return path
+
+
 def link(claude_dir, repo, apply, say):
     """Make the LINKS. Returns the number of conflicts left alone."""
     conflicts = 0
@@ -348,6 +356,17 @@ def link(claude_dir, repo, apply, say):
                     f"not {target}; left alone"
                 )
                 conflicts += 1
+            continue
+        if dst.exists() and dst.resolve() == target.resolve():
+            # Not a link itself, yet the same file: a directory above it is a
+            # link into the checkout (~/.claude/bin -> <checkout>/bin, made by
+            # hand). Unlinking it would delete the checkout's own file.
+            say(
+                f"CONFLICT: {dst} is {target} itself, reached through "
+                f"{linked_parent(dst)}, a link into the checkout; remove "
+                "that link and run this again"
+            )
+            conflicts += 1
             continue
         if dst.exists():
             same = dst.is_file() and filecmp.cmp(dst, target, shallow=False)
