@@ -3,10 +3,16 @@
     "chrome": "cr",
     "crowd.?supply": "cs",
     "fpgas.?onlines?": "fo",
+    "github.?actions?": "gha",
     "github": "gh",
+    "global.?foundries": "gf",
+    "google.?drive": "drive",
+    "google.?sheets?": "sheets",
     "google": "gg",
+    "microsoft": "ms",
     "orange.?pis?": "opi",
     "raspberry.?pis?": "rpi",
+    "sky.?water": "sky",
     "tiny.?tapeouts?": "tt",
     "wafer.?spaces?": "ws"
   }

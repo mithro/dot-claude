@@ -283,10 +283,15 @@ class AbbreviateTest(unittest.TestCase):
             "Chrome extension to fix bit.ly links": "cr extension to fix bit.ly links",
             "Dedicated Chrome profile, chrome_tabs": "Dedicated cr profile, cr_tabs",
             "chromeext skill and chromium": "chromeext skill and chromium",
-            "GitHub Actions cache, github.com": "gh Actions cache, gh.com",
+            "GitHub Actions cache, github.com": "gha cache, gh.com",
+            "github_action runner, GitHub CLI": "gha runner, gh CLI",
             "githubs and github3": "githubs and github3",
-            "Google Sheets layout, google_drive": "gg Sheets layout, gg_drive",
+            "Google Sheets layout, google_drive": "sheets layout, drive",
+            "googlesheet import, Google Docs": "sheets import, gg Docs",
             "googled it, googleapis": "googled it, googleapis",
+            "Microsoft Teams, microsofts": "ms Teams, microsofts",
+            "GlobalFoundries PDK, global foundries": "gf PDK, gf",
+            "SkyWater 130, sky-water, skywaters": "sky 130, sky, skywaters",
         }
         for title, expected in boards.items():
             with self.subTest(title=title):
