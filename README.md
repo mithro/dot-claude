@@ -20,8 +20,11 @@ left alone.
 
 On a machine set up before December 2026, `~/.claude` is a symlink to this
 checkout. There `install.py --apply` first moves Claude Code's state out of
-the checkout into a new `~/.claude` directory. Exit every Claude Code session
-and run it from a plain shell: it refuses while a `claude` process is running.
+the checkout into a new `~/.claude` directory. Claude Code sessions can stay
+running: each one's cgroup is frozen for the move (milliseconds) and thawed
+after it. Run it from a shell that is not inside a Claude Code session, or as
+`systemd-run --user --scope --quiet -- ./install.py --apply`; it refuses, with
+nothing changed, when it would have to freeze the cgroup it runs in.
 
 Then enable plugins per-machine:
 

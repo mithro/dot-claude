@@ -11,12 +11,15 @@ Each test builds a throwaway home directory and a throwaway git checkout
 under the repository's .tmp/ (gitignored), never /tmp.
 """
 
+import contextlib
 import importlib.util
 import os
 import pathlib
 import subprocess
 import tempfile
+import shutil
 import sys
+import time
 import unittest
 
 # Importing install.py below would otherwise leave a __pycache__ at the top of
@@ -57,9 +60,14 @@ class InstallTestCase(unittest.TestCase):
         self.claude = self.home / ".claude"
         self.lines = []
 
-    def run_install(self, apply=True, pids=no_claude):
+    def run_install(self, apply=True, pids=no_claude, pause=None):
         return install.install(
-            self.home, self.repo, apply, say=self.lines.append, pids=pids
+            self.home,
+            self.repo,
+            apply,
+            say=self.lines.append,
+            pids=pids,
+            pause=pause or install.frozen,
         )
 
     def make_legacy(self):
@@ -208,13 +216,58 @@ class MigrationTest(InstallTestCase):
         self.run_install(apply=False, pids=lambda: [41, 42])
         self.assertTrue(any("2 claude process" in line for line in self.lines))
 
-    def test_refuses_while_claude_is_running(self):
+    def test_running_claude_is_paused_for_the_move(self):
+        seen = []
+
+        @contextlib.contextmanager
+        def pause(pids, say):
+            # Entered before anything moves, left after the swap.
+            seen.append(("in", list(pids), self.claude.is_symlink(),
+                         (self.repo / "projects").exists()))
+            yield
+            seen.append(("out", self.claude.is_symlink(),
+                         (self.claude / "projects").exists()))
+
+        self.assertEqual(self.run_install(pids=lambda: [4242], pause=pause), 0)
+        self.assertEqual(
+            seen, [("in", [4242], True, True), ("out", False, True)]
+        )
+        self.assert_linked()
+
+    def test_nothing_moves_when_the_pause_is_refused(self):
+        @contextlib.contextmanager
+        def pause(pids, say):
+            raise install.Refused("cannot freeze 4242")
+            yield
+
         with self.assertRaises(install.Refused) as caught:
-            self.run_install(pids=lambda: [4242])
+            self.run_install(pids=lambda: [4242], pause=pause)
         self.assertIn("4242", str(caught.exception))
         self.assertTrue(self.claude.is_symlink())
         self.assertTrue((self.repo / "projects").exists())
         self.assertTrue((self.repo / "skills" / "s").is_symlink())
+        self.assertFalse((self.home / install.STAGING_NAME).exists())
+
+    def test_failure_part_way_still_leaves_the_pause(self):
+        left = []
+
+        @contextlib.contextmanager
+        def pause(pids, say):
+            try:
+                yield
+            finally:
+                left.append(True)
+
+        real_rename = os.rename
+
+        def failing_rename(src, dst):
+            raise OSError("disk went away")
+
+        install.os.rename = failing_rename
+        self.addCleanup(setattr, install.os, "rename", real_rename)
+        with self.assertRaises(OSError):
+            self.run_install(pids=lambda: [4242], pause=pause)
+        self.assertEqual(left, [True])
 
     def test_refuses_leftover_staging_directory(self):
         (self.home / install.STAGING_NAME).mkdir()
@@ -311,6 +364,161 @@ class RunningClaudeTest(unittest.TestCase):
                 proc.stdin.close()
                 proc.stdout.close()
         self.assertNotIn(proc.pid, install.running_claude_pids())
+
+
+class FrozenTest(unittest.TestCase):
+    """install.frozen against a made-up /proc and /sys/fs/cgroup."""
+
+    OWN = 1
+
+    def setUp(self):
+        TMP_ROOT.mkdir(exist_ok=True)
+        tmp = tempfile.TemporaryDirectory(dir=TMP_ROOT, prefix="test_install_")
+        self.addCleanup(tmp.cleanup)
+        self.proc = pathlib.Path(tmp.name) / "proc"
+        self.root = pathlib.Path(tmp.name) / "cgroup"
+        self.root.mkdir()
+        self.lines = []
+        self.add_process(self.OWN, "/user.slice/session-1.scope")
+
+    def add_process(self, pid, group, frozen="1", v2=True):
+        (self.proc / str(pid)).mkdir(parents=True)
+        line = f"0::{group}\n" if v2 else f"5:freezer:{group}\n"
+        (self.proc / str(pid) / "cgroup").write_text(line)
+        directory = self.root / group.lstrip("/")
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "cgroup.freeze").write_text("0")
+        # The kernel writes this file; here it says what the test wants seen.
+        (directory / "cgroup.events").write_text(f"populated 1\nfrozen {frozen}\n")
+        return directory
+
+    def frozen(self, pids, timeout=1.0):
+        return install.frozen(
+            pids,
+            say=self.lines.append,
+            proc=self.proc,
+            root=self.root,
+            own_pid=self.OWN,
+            timeout=timeout,
+        )
+
+    def test_freezes_each_cgroup_once_and_thaws(self):
+        a = self.add_process(10, "/user.slice/app.slice/run-a.scope")
+        self.add_process(11, "/user.slice/app.slice/run-a.scope")
+        b = self.add_process(20, "/user.slice/app.slice/tmux-spawn-b.scope")
+        with self.frozen([10, 11, 20]):
+            self.assertEqual((a / "cgroup.freeze").read_text(), "1")
+            self.assertEqual((b / "cgroup.freeze").read_text(), "1")
+        self.assertEqual((a / "cgroup.freeze").read_text(), "0")
+        self.assertEqual((b / "cgroup.freeze").read_text(), "0")
+        self.assertTrue(any("froze 2 cgroup(s) holding 3" in l for l in self.lines))
+        self.assertTrue(any("thawed 2" in l for l in self.lines))
+
+    def test_no_processes_is_a_no_op(self):
+        with self.frozen([]):
+            pass
+        self.assertEqual(self.lines, [])
+
+    def test_thaws_when_the_block_raises(self):
+        a = self.add_process(10, "/user.slice/run-a.scope")
+        with self.assertRaises(KeyError):
+            with self.frozen([10]):
+                raise KeyError("boom")
+        self.assertEqual((a / "cgroup.freeze").read_text(), "0")
+
+    def test_process_that_exited_is_skipped(self):
+        with self.frozen([999]):
+            pass
+        self.assertEqual(self.lines, [])
+
+    def test_own_cgroup_is_refused_and_nothing_is_frozen(self):
+        other = self.add_process(10, "/user.slice/run-a.scope")
+        self.add_process(30, "/user.slice/session-1.scope")
+        with self.assertRaises(install.Refused) as caught:
+            with self.frozen([10, 30]):
+                self.fail("the block must not run")
+        self.assertIn("systemd-run --user --scope", str(caught.exception))
+        self.assertEqual((other / "cgroup.freeze").read_text(), "0")
+
+    def test_ancestor_of_own_cgroup_is_refused(self):
+        self.add_process(30, "/user.slice")
+        with self.assertRaises(install.Refused):
+            with self.frozen([30]):
+                self.fail("the block must not run")
+
+    def test_sibling_with_the_same_prefix_is_not_own(self):
+        a = self.add_process(30, "/user.slice/session-1")
+        with self.frozen([30]):
+            self.assertEqual((a / "cgroup.freeze").read_text(), "1")
+
+    def test_unwritable_cgroup_is_refused(self):
+        a = self.add_process(10, "/system.slice/x.service")
+        (a / "cgroup.freeze").chmod(0o444)
+        self.addCleanup((a / "cgroup.freeze").chmod, 0o644)
+        if os.access(a / "cgroup.freeze", os.W_OK):
+            self.skipTest("running as a user who may write anything")
+        with self.assertRaises(install.Refused) as caught:
+            with self.frozen([10]):
+                self.fail("the block must not run")
+        self.assertIn("may not freeze", str(caught.exception))
+
+    def test_process_without_cgroup_v2_is_refused(self):
+        self.add_process(10, "/x", v2=False)
+        with self.assertRaises(install.Refused) as caught:
+            with self.frozen([10]):
+                self.fail("the block must not run")
+        self.assertIn("cgroup v2", str(caught.exception))
+
+    def test_not_frozen_in_time_is_refused_and_thawed(self):
+        a = self.add_process(10, "/user.slice/run-a.scope", frozen="0")
+        with self.assertRaises(install.Refused) as caught:
+            with self.frozen([10], timeout=0.05):
+                self.fail("the block must not run")
+        self.assertIn("not", str(caught.exception))
+        self.assertEqual((a / "cgroup.freeze").read_text(), "0")
+
+    def test_cgroup_that_went_away_does_not_fail_the_thaw(self):
+        a = self.add_process(10, "/user.slice/run-a.scope")
+        with self.frozen([10]):
+            shutil.rmtree(a)
+
+
+class RealFreezerTest(unittest.TestCase):
+    """install.frozen against the kernel, where systemd-run --user works."""
+
+    def test_a_scope_is_frozen_and_thawed(self):
+        if shutil.which("systemd-run") is None:
+            self.skipTest("no systemd-run")
+        proc = subprocess.Popen(
+            ["systemd-run", "--user", "--scope", "--quiet", "--collect",
+             "sleep", "60"],
+            stderr=subprocess.PIPE,
+        )
+        self.addCleanup(proc.stderr.close)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        # systemd-run execs the command in the new scope; wait for the move.
+        own = install.cgroup_of(os.getpid())
+        deadline = time.monotonic() + 5
+        group = install.cgroup_of(proc.pid)
+        while group in (None, own) and time.monotonic() < deadline:
+            if proc.poll() is not None:
+                self.skipTest("systemd-run --user --scope does not work here: "
+                              + proc.stderr.read().decode(errors="replace"))
+            time.sleep(0.05)
+            group = install.cgroup_of(proc.pid)
+        if group in (None, own):
+            self.skipTest("the process never got a scope of its own")
+        directory = install.CGROUP_ROOT / group.lstrip("/")
+        lines = []
+        with install.frozen([proc.pid], say=lines.append):
+            self.assertTrue(install.is_frozen(directory))
+            state = (install.PROC / str(proc.pid) / "stat").read_text()
+            # Frozen is not stopped: the state letter stays S (sleeping), so
+            # no parent is told anything.
+            self.assertEqual(state.rsplit(")", 1)[1].split()[0], "S")
+        self.assertFalse(install.is_frozen(directory))
+        self.assertTrue(any("froze 1 cgroup" in line for line in lines))
 
 
 if __name__ == "__main__":
