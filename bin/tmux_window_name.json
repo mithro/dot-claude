@@ -1,6 +1,8 @@
 {
   "abbreviations": {
     "fpgas.?onlines?": "fo",
+    "orange.?pis?": "opi",
+    "raspberry.?pis?": "rpi",
     "tiny.?tapeouts?": "tt",
     "wafer.?spaces?": "ws"
   }

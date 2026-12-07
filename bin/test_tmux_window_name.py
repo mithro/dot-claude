@@ -270,6 +270,18 @@ class AbbreviateTest(unittest.TestCase):
                 short, used = twn.abbreviate(title, known)
                 self.assertEqual(len(used), 1 if "FPGAs" not in title else 2)
                 self.assertRegex(short, r"^(tt|fo|ws), (tt|fo|ws)$")
+        boards = {
+            "Raspberry Pi boot fix": "rpi boot fix",
+            "raspberrypi and RASPBERRY-PI": "rpi and rpi",
+            "two Raspberry Pis, one Orange Pi": "two rpi, one opi",
+            "orangepi_zero bringup": "opi_zero bringup",
+            "raspberry pie recipe": "raspberry pie recipe",
+            "rpi networking": "rpi networking",
+        }
+        for title, expected in boards.items():
+            with self.subTest(title=title):
+                self.assertEqual(twn.abbreviate(title, known)[0], expected)
+        self.assertEqual(twn.mechanical_name(twn.abbreviate("Raspberry Pi boot fix", known)[0]), "rpi-boot-fix")
         # Still whole words, and one separator at most.
         self.assertEqual(twn.abbreviate("wafer  space, tinytapeoutss", known)[1], [])
         self.assertEqual(
