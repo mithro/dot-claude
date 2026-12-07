@@ -138,7 +138,10 @@ it takes the window back permanently.
 "fpgas.?onlines?": "fo", "tiny.?tapeouts?": "tt"}}`. It sits beside the script,
 not in the Claude directory, so every host gets the same list by pulling. Each
 long form is a regular expression (user's request), matched in any case and
-only as a whole word; an unescaped `.` is any character, so `fpgas.?onlines?`
+only as a whole word, where a word ends at anything but a letter or digit
+(`_` ends one, so `tiny_tapeout_demo` gives `tt_demo` and then `tt-demo`;
+`tinytapeout8` is left alone). Only the first 2000 characters of a title are
+searched, and a match that takes no characters is passed over. An unescaped `.` is any character, so `fpgas.?onlines?`
 also covers `fpgas-online`. On a changed title, and only then, the title is
 gone through once, left to right, and each match is replaced by its short form
 before the fits test, so `wafer.space rebase` is `ws-rebase` with no model

@@ -84,16 +84,21 @@ def _short_form(value: object) -> bool:
     return isinstance(value, str) and all(word and LETTERS.issuperset(word) for word in value.split("-"))
 
 
-def _whole_word(pattern: str) -> re.Pattern | None:
-    """pattern compiled to match whole words in any case, or None if it cannot be used."""
+def _whole_word(pattern: str) -> re.Pattern:
+    """pattern compiled to match whole words in any case; ValueError says why it cannot be."""
     if not pattern.strip():
-        return None
+        raise ValueError("no pattern")
     try:
-        compiled = re.compile(rf"(?<!\w)(?:{pattern})(?!\w)", re.IGNORECASE)
-    except (re.error, RecursionError, OverflowError):
-        return None
-    # One that matches nothing at all would match between every two characters.
-    return None if compiled.search("") else compiled
+        # On its own first: `a)|(?:b` would close the group below, and compile.
+        re.compile(pattern)
+        # A word ends at anything but a letter or a digit. `_` ends one, as it
+        # does in a name: `tiny_tapeout_demo` is three words.
+        compiled = re.compile(rf"(?<![^\W_])(?:{pattern})(?![^\W_])", re.IGNORECASE)
+    except (re.error, RecursionError, OverflowError) as error:
+        raise ValueError(f"not a usable regular expression: {error}") from None
+    if compiled.search(""):
+        raise ValueError("matches the empty string")
+    return compiled
 
 
 def load_abbreviations() -> dict[str, str]:
@@ -111,38 +116,74 @@ def load_abbreviations() -> dict[str, str]:
         return {}
     try:
         entries = json.loads(content).get("abbreviations", {}).items()
-    except (ValueError, AttributeError) as error:
-        sys.stderr.write(f"{CONFIG_FILE}: not an object with an `abbreviations` object: {error}\n")
+    except (ValueError, AttributeError, RecursionError) as error:
+        sys.stderr.write(f"{CONFIG_FILE}: not an object with an `abbreviations` object: {error!r}\n")
         return {}
     known = {}
     for pattern, short in entries:
-        if _short_form(short) and _whole_word(pattern) is not None:
-            known[pattern] = short
+        try:
+            if not _short_form(short):
+                raise ValueError(f"{short!r} is not words of a-z and 0-9 joined by dashes")
+            _whole_word(pattern)
+        except ValueError as error:
+            sys.stderr.write(f"{CONFIG_FILE}: abbreviation {pattern!r} left out: {error}\n")
         else:
-            sys.stderr.write(f"{CONFIG_FILE}: abbreviation {pattern!r}: {short!r} left out\n")
+            known[pattern] = short
     return known
 
 
-def abbreviate(title: str, known: dict[str, str]) -> tuple[str, list[str]]:
+# How much of a title is searched for long forms. No name comes from further in.
+MAX_SCAN_CHARS = 2000
+
+
+def _next_match(compiled: re.Pattern, text: str, position: int) -> re.Match | None:
+    """The first match at or after position that takes at least one character."""
+    while position < len(text):
+        match = compiled.search(text, position)
+        if match is None or match.end() > match.start():
+            return match
+        # `(?<=-)` matches between two characters: taken as a match it would
+        # be found again at the same place, for ever.
+        position = match.start() + 1
+    return None
+
+
+def abbreviate(title: str, known: dict[str, str], limit: int | None = None) -> tuple[str, list[str]]:
     """(title with every known long form replaced by its short form, the short forms put in).
 
     The long forms are regular expressions, matched as whole words in any
     case. The title is gone through once, left to right: where two match at
     the same place the one listed first wins, and none sees another's output.
+
+    With limit, the result is cut to that many characters, and a short form
+    counts as put in only if all of it is within them.
     """
-    patterns = [(_whole_word(pattern), short) for pattern, short in known.items()]
-    patterns = [(compiled, short) for compiled, short in patterns if compiled is not None]
-    pieces, used, position = [], set(), 0
-    while patterns:
-        found = [(compiled.search(title, position), short) for compiled, short in patterns]
-        found = [(match, short) for match, short in found if match]
+    scanned, rest = title[:MAX_SCAN_CHARS], title[MAX_SCAN_CHARS:]
+    patterns = []  # [compiled, short form, its next match]
+    for pattern, short in known.items():
+        try:
+            compiled = _whole_word(pattern)
+        except ValueError:
+            continue
+        patterns.append([compiled, short, _next_match(compiled, scanned, 0)])
+    pieces, used, position, length = [], set(), 0, 0
+    while limit is None or length < limit:
+        for entry in patterns:
+            # Still the pattern's first match from here, unless it began in
+            # what another pattern has since taken.
+            if entry[2] is not None and entry[2].start() < position:
+                entry[2] = _next_match(entry[0], scanned, position)
+        found = [entry for entry in patterns if entry[2] is not None]
         if not found:
             break
-        match, short = min(found, key=lambda item: item[0].start())
-        pieces += [title[position : match.start()], short]
-        used.add(short)
+        _, short, match = min(found, key=lambda entry: entry[2].start())
+        pieces += [scanned[position : match.start()], short]
+        length += match.start() - position + len(short)
+        if limit is None or length <= limit:
+            used.add(short)
         position = match.end()
-    return "".join(pieces) + title[position:], sorted(used)
+    result = "".join(pieces) + scanned[position:] + rest
+    return (result if limit is None else result[:limit]), sorted(used)
 
 
 def ownable(window_name: str) -> bool:
@@ -283,7 +324,14 @@ def update(session: object) -> None:
     if read_title(key) == title:
         return
     pane = os.environ["TMUX_PANE"]
-    name = mechanical_name(abbreviate(title, load_abbreviations())[0])
+    try:
+        short = abbreviate(title, load_abbreviations())[0]
+    except Exception:
+        # Whatever is wrong with the abbreviations, the title is still handled
+        # and recorded, so it is reported once and not on every refresh.
+        traceback.print_exc()
+        short = title
+    name = mechanical_name(short)
     if name is not None:
         # Recorded after: a refresh cancelled part way through tries again.
         apply_name(pane, name)
@@ -444,8 +492,11 @@ MAX_TITLE_CHARS = 200
 
 def question(title: str) -> str:
     """What the model is asked about title: its start, with the known abbreviations in."""
-    short, used = abbreviate(title, load_abbreviations())
-    asked = short[:MAX_TITLE_CHARS]
+    try:
+        asked, used = abbreviate(title, load_abbreviations(), MAX_TITLE_CHARS)
+    except Exception:
+        traceback.print_exc()  # To worker.log.
+        asked, used = title[:MAX_TITLE_CHARS], []
     if used:
         # Otherwise it spells them out again, or shortens them further.
         kept = ", ".join(f"`{abbreviation}`" for abbreviation in used)
