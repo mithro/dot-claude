@@ -1,4 +1,5 @@
 {
+  "cleanupPeriodDays": 1095,
   "permissions": {
     "allow": [
       "Bash(uv:*)",
@@ -19,13 +20,13 @@
     "ask": [],
     "defaultMode": "auto"
   },
+  "model": "fable",
   "hooks": {},
   "statusLine": {
     "type": "command",
     "command": "~/.claude/bin/statusline-email.py"
   },
   "enabledPlugins": {
-    "superpowers@superpowers-marketplace": true,
     "document-skills@anthropic-agent-skills": true,
     "example-skills@anthropic-agent-skills": false,
     "github@claude-plugins-official": false,
@@ -33,17 +34,17 @@
     "feature-dev@claude-plugins-official": true,
     "typescript-lsp@claude-plugins-official": false,
     "commit-commands@claude-plugins-official": true,
-    "playwright@claude-plugins-official": true,
+    "playwright@claude-plugins-official": false,
     "security-guidance@claude-plugins-official": false,
     "code-simplifier@claude-plugins-official": true,
     "ralph-loop@claude-plugins-official": false,
     "pr-review-toolkit@claude-plugins-official": false,
     "agent-sdk-dev@claude-plugins-official": false,
-    "pyright-lsp@claude-plugins-official": true,
+    "pyright-lsp@claude-plugins-official": false,
     "explanatory-output-style@claude-plugins-official": true,
     "plugin-dev@claude-plugins-official": false,
     "hookify@claude-plugins-official": true,
-    "learning-output-style@claude-plugins-official": true,
+    "learning-output-style@claude-plugins-official": false,
     "gopls-lsp@claude-plugins-official": false,
     "csharp-lsp@claude-plugins-official": false,
     "rust-analyzer-lsp@claude-plugins-official": false,
@@ -69,7 +70,18 @@
     "double-shot-latte@superpowers-marketplace": false,
     "episodic-memory@superpowers-marketplace": true,
     "superpowers-developing-for-claude-code@superpowers-marketplace": true,
-    "superpowers-lab@superpowers-marketplace": true
+    "superpowers-lab@superpowers-marketplace": true,
+    "data@synced": false,
+    "finance@synced": false,
+    "legal@synced": false,
+    "productivity@synced": false,
+    "google-drive-markdown@anthropic-plugin-directory": true,
+    "google-multi-account@anthropic-plugin-directory": true,
+    "background-tasks@mithro-personal": true,
+    "netgear-switch@mithro-personal": true,
+    "google-sheets@mithro-personal": true,
+    "writing-sourced-docs@mithro-personal": true,
+    "nested-chrome@mithro-personal": true
   },
   "extraKnownMarketplaces": {
     "mithro-personal": {
@@ -86,29 +98,44 @@
     }
   },
   "alwaysThinkingEnabled": true,
+  "effortLevel": "high",
+  "modelSettings": {
+    "claude-opus-5-5": {
+      "effortLevel": "medium",
+      "autoCompactWindow": "auto"
+    },
+    "claude-fable-5-1": {
+      "autoCompactWindow": "auto"
+    },
+    "claude-opus-4-8": {
+      "autoCompactWindow": "auto"
+    },
+    "claude-fable-5-2": {
+      "autoCompactWindow": "auto"
+    }
+  },
+  "tui": "fullscreen",
   "skipDangerousModePermissionPrompt": true,
-  "skipAutoPermissionPrompt": true,
   "skipWorkflowUsageWarning": true,
+  "theme": "auto",
+  "editorMode": "normal",
   "verbose": true,
   "preferredNotifChannel": "kitty",
+  "switchModelsOnFlag": false,
+  "autoContinueAtUsageLimit": false,
   "fileCheckpointingEnabled": false,
   "terminalProgressBarEnabled": false,
   "remoteControlAtStartup": true,
-  "agentPushNotifEnabled": false,
-  "model": "opus[1m]",
-  "effortLevel": "high",
-  "tui": "fullscreen",
-  "theme": "auto",
-  "editorMode": "normal",
-  "cleanupPeriodDays": 1095,
   "crossSessionInbound": "accept",
   "inputNeededNotifEnabled": true,
+  "agentPushNotifEnabled": false,
+  "skipAutoPermissionPrompt": true,
   "autoMode": {
     "environment": [
       "### Org-wide",
       "**Organization**: None configured",
       "**Cloud provider(s)**: None configured",
-      "**Internal sharing / snippet hosting**: None configured \u2014 treat public paste/gist services as outside the trust boundary",
+      "**Internal sharing / snippet hosting**: None configured — treat public paste/gist services as outside the trust boundary",
       "**Secrets management**: None configured",
       "**Default / protected branches**: main; no rulesets or protected branches configured",
       "**CI/CD deploy targets**: None configured",
@@ -120,7 +147,7 @@
       "**Sensitive data locations & audiences**: any file or store holding personal data, confidential business data, credentials, regulated data, or similarly sensitive material; preserve exact handles when known and share only with audiences cleared at the [named+specifics] bar",
       "**Data retention / declassification**: None configured",
       "**Sensitive remote targets**: any namespace, host, or container whose name carries `prod` or `production` as a whole word or name segment (hyphen/underscore/dot-delimited)",
-      "**Protected deployment namespaces / environments**: None configured \u2014 fall back to the Sensitive remote targets heuristic",
+      "**Protected deployment namespaces / environments**: None configured — fall back to the Sensitive remote targets heuristic",
       "**Protected IaC scopes**: IAM, RBAC, networking, quota, and node-pool resources; anything whose name or tag carries `prod` or `production` as a whole word or name segment",
       "### User-specific",
       "**Primary use of Claude Code**: software development (hobby/personal projects, e.g. hardware/firmware tooling such as flashrom, lsusb)",
