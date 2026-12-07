@@ -18,19 +18,21 @@ Until December 2026 it was the other way round: ~/.claude was a symlink to the
 checkout, and all of Claude Code's state lived among the tracked files. Run on
 such a machine, this script migrates: it moves every untracked top-level entry
 of the checkout into a new ~/.claude directory, swaps that in for the symlink,
-then makes the links. It refuses to migrate while a `claude` process is
-running, because those processes hold paths into the old layout.
+then makes the links. Claude Code sessions may be running: they are frozen
+for the move, which takes milliseconds, and thawed after it (see `frozen`).
 
 It never overwrites: a file already in ~/.claude that differs from the
 repository's copy is reported and left alone, and the exit status is 1.
 """
 
 import argparse
+import contextlib
 import filecmp
 import os
 import pathlib
 import subprocess
 import sys
+import time
 
 REPO = pathlib.Path(__file__).resolve().parent
 
@@ -61,6 +63,11 @@ KEEP = {
 }
 
 STAGING_NAME = ".claude.migrating"
+
+PROC = pathlib.Path("/proc")
+CGROUP_ROOT = pathlib.Path("/sys/fs/cgroup")
+# How long to wait for the kernel to report every cgroup frozen.
+FREEZE_TIMEOUT = 10.0
 
 
 class Refused(Exception):
@@ -125,6 +132,126 @@ def running_claude_pids():
     return sorted(pids)
 
 
+def cgroup_of(pid, proc=PROC):
+    """The cgroup v2 path of `pid` ("/user.slice/..."), or None.
+
+    None means the process has gone, or the host has no unified hierarchy.
+    """
+    try:
+        text = (proc / str(pid) / "cgroup").read_text()
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if line.startswith("0::"):
+            return line[3:]
+    return None
+
+
+def is_frozen(directory):
+    """Whether the kernel reports the cgroup at `directory` as frozen."""
+    try:
+        events = (directory / "cgroup.events").read_text()
+    except OSError:
+        return False
+    return "frozen 1" in events.splitlines()
+
+
+@contextlib.contextmanager
+def frozen(
+    pids,
+    say=print,
+    proc=PROC,
+    root=CGROUP_ROOT,
+    own_pid=None,
+    timeout=FREEZE_TIMEOUT,
+):
+    """Freeze the cgroups of `pids` for the length of the `with` block.
+
+    This is the cgroup v2 freezer, not SIGSTOP. A stopped process is reported
+    to its parent: bash prints "Stopped" and takes the terminal back, and tmux
+    sends SIGCONT to a stopped pane straight away. A frozen cgroup is reported
+    to nobody, and it holds the session's children (hooks, the status line,
+    MCP servers) as well, which write into ~/.claude too.
+
+    Claude Code sessions are each in a scope of their own (claude-profile's
+    run-*.scope, tmux's tmux-spawn-*.scope), which the user may freeze. Raises
+    Refused, with nothing frozen, when a session's cgroup cannot be frozen or
+    is the one this process runs in: freezing that would freeze the migration.
+    """
+    groups = {}
+    for pid in pids:
+        group = cgroup_of(pid, proc)
+        if group is None:
+            if (proc / str(pid)).exists():
+                raise Refused(
+                    f"claude (pid {pid}) is running and has no cgroup v2 "
+                    "path, so it cannot be frozen for the move; exit every "
+                    "Claude Code session and run this again"
+                )
+            continue  # it exited since it was listed
+        groups.setdefault(group, []).append(pid)
+
+    own = cgroup_of(os.getpid() if own_pid is None else own_pid, proc)
+    for group, members in sorted(groups.items()):
+        names = " ".join(map(str, members))
+        if own is not None and (own == group or own.startswith(group.rstrip("/") + "/")):
+            raise Refused(
+                f"this command runs in the same cgroup ({group}) as claude "
+                f"(pids {names}), so freezing that session would freeze the "
+                "move. Run it in a scope of its own:\n"
+                "  systemd-run --user --scope --quiet -- "
+                f"{REPO / 'install.py'} --apply"
+            )
+        control = root / group.lstrip("/") / "cgroup.freeze"
+        if group == "/" or not os.access(control, os.W_OK):
+            raise Refused(
+                f"claude (pids {names}) is running in the cgroup {group}, "
+                "which you may not freeze; exit those sessions and run this "
+                "again"
+            )
+
+    thaw = []
+    try:
+        for group in sorted(groups):
+            directory = root / group.lstrip("/")
+            thaw.append(directory)
+            (directory / "cgroup.freeze").write_text("1")
+        deadline = time.monotonic() + timeout
+        while not all(is_frozen(directory) for directory in thaw):
+            if time.monotonic() > deadline:
+                raise Refused(
+                    f"the cgroups of the running claude sessions were not "
+                    f"frozen within {timeout:g} s; nothing was moved"
+                )
+            time.sleep(0.01)
+        if thaw:
+            say(
+                f"  froze {len(thaw)} cgroup(s) holding "
+                f"{sum(map(len, groups.values()))} claude process(es)"
+            )
+        yield
+    finally:
+        failed = []
+        for directory in thaw:
+            try:
+                (directory / "cgroup.freeze").write_text("0")
+            except FileNotFoundError:
+                pass  # the session ended; its cgroup went with it
+            except OSError as exc:
+                failed.append(f"{directory}: {exc}")
+        if failed:
+            # Loud, and not an exception: one raised here would hide the one
+            # that is already on its way out of the block.
+            print(
+                "install.py: COULD NOT THAW, the sessions there stay frozen "
+                "until you write 0 to cgroup.freeze in:\n  "
+                + "\n  ".join(failed),
+                file=sys.stderr,
+            )
+        elif thaw:
+            say(f"  thawed {len(thaw)} cgroup(s)")
+
+
 def state_of(claude_dir, repo):
     """One of 'absent', 'directory', 'legacy' (symlink to this checkout)."""
     if claude_dir.is_symlink():
@@ -141,8 +268,15 @@ def state_of(claude_dir, repo):
     raise Refused(f"{claude_dir} exists and is not a directory")
 
 
-def migrate(claude_dir, repo, apply, say, pids=running_claude_pids):
-    """Turn ~/.claude from a symlink to the checkout into a real directory."""
+def migrate(
+    claude_dir, repo, apply, say, pids=running_claude_pids, pause=frozen
+):
+    """Turn ~/.claude from a symlink to the checkout into a real directory.
+
+    Running sessions are frozen (`pause`) for the move. They reach their files
+    as ~/.claude/..., which names the same files afterwards, and a file one
+    has open stays open across a rename.
+    """
     staging = claude_dir.with_name(STAGING_NAME)
     entries = runtime_entries(repo)
     stale = links_into(repo / "skills", repo)
@@ -172,35 +306,28 @@ def migrate(claude_dir, repo, apply, say, pids=running_claude_pids):
         if running:
             say(
                 f"  note: {len(running)} claude process(es) are running; "
-                "--apply will refuse until they have exited"
+                "--apply freezes them for the move and thaws them after it"
             )
         return
-    running = pids()
-    if running:
-        raise Refused(
-            "claude is running (pids "
-            + " ".join(map(str, running))
-            + "); exit every Claude Code session and run this from a plain "
-            "shell"
-        )
 
-    staging.mkdir(mode=0o700)
-    moved = []
-    try:
-        for name in entries:
-            os.rename(repo / name, staging / name)
-            moved.append(name)
-    except BaseException:
-        # Put back what was moved, so the old layout still works.
-        for name in reversed(moved):
-            os.rename(staging / name, repo / name)
-        staging.rmdir()
-        raise
-    # Only now, with nothing left that can fail and be rolled back.
-    for link in stale:
-        (staging / link.relative_to(repo)).unlink()
-    claude_dir.unlink()
-    os.rename(staging, claude_dir)
+    with pause(pids(), say=say):
+        staging.mkdir(mode=0o700)
+        moved = []
+        try:
+            for name in entries:
+                os.rename(repo / name, staging / name)
+                moved.append(name)
+        except BaseException:
+            # Put back what was moved, so the old layout still works.
+            for name in reversed(moved):
+                os.rename(staging / name, repo / name)
+            staging.rmdir()
+            raise
+        # Only now, with nothing left that can fail and be rolled back.
+        for link in stale:
+            (staging / link.relative_to(repo)).unlink()
+        claude_dir.unlink()
+        os.rename(staging, claude_dir)
     say(f"  moved {len(moved)} entries; {claude_dir} is now a directory")
 
 
@@ -243,12 +370,14 @@ def link(claude_dir, repo, apply, say):
     return conflicts
 
 
-def install(home, repo, apply, say=print, pids=running_claude_pids):
+def install(
+    home, repo, apply, say=print, pids=running_claude_pids, pause=frozen
+):
     """Bring `home`/.claude to the linked layout. Returns the exit status."""
     claude_dir = home / ".claude"
     state = state_of(claude_dir, repo)
     if state == "legacy":
-        migrate(claude_dir, repo, apply, say, pids)
+        migrate(claude_dir, repo, apply, say, pids, pause)
         if not apply:
             # The checkout still stands in for ~/.claude, so every link
             # target looks like it is already in place. Say what will happen
