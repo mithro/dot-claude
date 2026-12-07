@@ -166,7 +166,7 @@ class TmuxTestCase(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
 
-KNOWN = {"fpgas.online": "fo", "wafer.space": "ws"}
+KNOWN = {r"fpgas\.online": "fo", r"wafer\.space": "ws", "tiny.?tapeout": "tt"}
 
 
 class AbbreviateTest(unittest.TestCase):
@@ -174,13 +174,18 @@ class AbbreviateTest(unittest.TestCase):
         cases = {
             "wafer.space rebase": ("ws rebase", ["ws"]),
             "Wafer.Space run stats": ("ws run stats", ["ws"]),
-            "Tiny Tapeout boards at welland.fpgas.online": ("Tiny Tapeout boards at welland.fo", ["fo"]),
+            "Tiny Tapeout boards at welland.fpgas.online": ("tt boards at welland.fo", ["fo", "tt"]),
             "buy.wafer.space and fpgas.online, wafer.space": ("buy.ws and fo, ws", ["fo", "ws"]),
             # Only whole words.
             "wafer.spaces": ("wafer.spaces", []),
             "notwafer.space": ("notwafer.space", []),
             "wafer_space": ("wafer_space", []),
-            "waferXspace": ("waferXspace", []),  # The dot is a dot, not any character.
+            "waferXspace": ("waferXspace", []),  # An escaped dot is a dot.
+            # The long form is a regular expression, matched in any case.
+            "Tiny Tapeout VGA": ("tt VGA", ["tt"]),
+            "TINYTAPEOUT demo, tiny-tapeout board": ("tt demo, tt board", ["tt"]),
+            "tiny  tapeout": ("tiny  tapeout", []),  # `.?` is one character at most.
+            "tinytapeouts": ("tinytapeouts", []),
             "nothing known here": ("nothing known here", []),
             "": ("", []),
         }
@@ -188,20 +193,34 @@ class AbbreviateTest(unittest.TestCase):
             with self.subTest(title=title):
                 self.assertEqual(twn.abbreviate(title, KNOWN), expected)
 
-    def test_longest_match_wins(self):
-        known = {"big": "b", "big-storage": "bs"}
+    def test_first_listed_wins(self):
+        known = {"big-storage": "bs", "big": "b"}
         self.assertEqual(twn.abbreviate("big-storage fan, big fan", known), ("bs fan, b fan", ["b", "bs"]))
+
+    def test_unescaped_dot_is_any_character(self):
+        self.assertEqual(twn.abbreviate("fpgas-online mcp", {"fpgas.online": "fo"}), ("fo mcp", ["fo"]))
+
+    def test_patterns_do_not_see_each_others_output(self):
+        known = {"wafer.space": "ws", "ws": "nope"}
+        self.assertEqual(twn.abbreviate("wafer.space", known), ("ws", ["ws"]))
+
+    def test_groups_in_a_pattern_are_its_own_business(self):
+        known = {"(tiny)[ -]?(tapeout)": "tt", r"(?P<site>wafer)\.space": "ws"}
+        self.assertEqual(twn.abbreviate("Tiny-Tapeout at wafer.space", known), ("tt at ws", ["tt", "ws"]))
 
     def test_no_abbreviations(self):
         self.assertEqual(twn.abbreviate("wafer.space rebase", {}), ("wafer.space rebase", []))
 
     def test_shipped_config(self):
         known = twn.load_abbreviations()
-        self.assertEqual(known["fpgas.online"], "fo")
-        self.assertEqual(known["wafer.space"], "ws")
+        self.assertEqual(twn.abbreviate("wafer.space, fpgas-online", known), ("ws, fo", ["fo", "ws"]))
         self.assertEqual(
             twn.abbreviate("Tiny Tapeout boards at tinytapeout.fpgas.online", known),
             ("tt boards at tt.fo", ["fo", "tt"]),
+        )
+        self.assertEqual(
+            twn.abbreviate("TINY-TAPEOUT and Tiny_Tapeout", known),
+            ("tt and tt", ["tt"]),
         )
         self.assertEqual(twn.mechanical_name(twn.abbreviate("Tiny Tapeout VGA", known)[0]), "tt-vga")
 
@@ -217,10 +236,23 @@ class ConfigTest(TmuxTestCase):
             self.assertEqual(twn.load_abbreviations(), {})
         self.assertEqual(stderr.getvalue(), "")
 
-    def test_loads_and_lowercases(self):
-        known, complaint = self.load('{"abbreviations": {"Wafer.Space": "ws", "fpgas.online": "fo"}}')
-        self.assertEqual(known, KNOWN)
+    def test_loads_patterns_as_written(self):
+        known, complaint = self.load('{"abbreviations": {"Wafer\\\\.Space": "ws", "tiny.?tapeout": "tt"}}')
+        self.assertEqual(known, {r"Wafer\.Space": "ws", "tiny.?tapeout": "tt"})
         self.assertEqual(complaint, "")
+        self.assertEqual(twn.abbreviate("wafer.space", known), ("ws", ["ws"]))
+
+    def test_unusable_patterns_are_left_out_and_named(self):
+        content = (
+            '{"abbreviations": {"wafer.space": "ws", "tiny(tapeout": "tt", "x*": "x", '
+            '"(b)\\\\1": "bee", "mid(?i)flag": "m"}}'
+        )
+        known, complaint = self.load(content)
+        self.assertEqual(known, {"wafer.space": "ws", r"(b)\1": "bee"})
+        for pattern in ("'tiny(tapeout'", "'x*'", "'mid(?i)flag'"):
+            self.assertIn(pattern, complaint)
+        # A pattern's own groups and back-references work whatever else is listed.
+        self.assertEqual(twn.abbreviate("wafer.space and bb", known), ("ws and bee", ["bee", "ws"]))
 
     def test_unusable_file_is_no_abbreviations_and_says_so(self):
         for content in ("{not json", "[]", '{"abbreviations": ["ws"]}', '"ws"'):

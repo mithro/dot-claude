@@ -19,8 +19,9 @@ with an unchanged title costs one small file read and runs nothing. The names
 the model gave are kept in the Claude directory (cache/tmux-window-name), so a
 title is asked about once, reboots included.
 
-tmux_window_name.json, beside this file, lists known abbreviations
-(`wafer.space` is always `ws`). They are put into the title before anything
+tmux_window_name.json, beside this file, lists known abbreviations as
+regular expressions (`tiny.?tapeout` is always `tt`), matched as whole words
+in any case. They are put into the title before anything
 else, so they also make titles fit that otherwise would go to the model. The
 file is read only when a title has changed.
 
@@ -83,8 +84,20 @@ def _short_form(value: object) -> bool:
     return isinstance(value, str) and all(word and LETTERS.issuperset(word) for word in value.split("-"))
 
 
+def _whole_word(pattern: str) -> re.Pattern | None:
+    """pattern compiled to match whole words in any case, or None if it cannot be used."""
+    if not pattern.strip():
+        return None
+    try:
+        compiled = re.compile(rf"(?<!\w)(?:{pattern})(?!\w)", re.IGNORECASE)
+    except (re.error, RecursionError, OverflowError):
+        return None
+    # One that matches nothing at all would match between every two characters.
+    return None if compiled.search("") else compiled
+
+
 def load_abbreviations() -> dict[str, str]:
-    """CONFIG_FILE's `abbreviations`: what to look for in a title, lowercase -> its short form.
+    """CONFIG_FILE's `abbreviations`: regular expression for a long form -> its short form.
 
     A missing file is no abbreviations. A file or an entry that cannot be
     used is left out and named on stderr; naming goes on without it.
@@ -102,33 +115,34 @@ def load_abbreviations() -> dict[str, str]:
         sys.stderr.write(f"{CONFIG_FILE}: not an object with an `abbreviations` object: {error}\n")
         return {}
     known = {}
-    for long_form, short in entries:
-        if long_form.strip() and _short_form(short):
-            known[long_form.strip().lower()] = short
+    for pattern, short in entries:
+        if _short_form(short) and _whole_word(pattern) is not None:
+            known[pattern] = short
         else:
-            sys.stderr.write(f"{CONFIG_FILE}: abbreviation {long_form!r}: {short!r} left out\n")
+            sys.stderr.write(f"{CONFIG_FILE}: abbreviation {pattern!r}: {short!r} left out\n")
     return known
 
 
 def abbreviate(title: str, known: dict[str, str]) -> tuple[str, list[str]]:
     """(title with every known long form replaced by its short form, the short forms put in).
 
-    Whole words only, in any case; where two long forms match, the longer one.
+    The long forms are regular expressions, matched as whole words in any
+    case. The title is gone through once, left to right: where two match at
+    the same place the one listed first wins, and none sees another's output.
     """
-    if not known:
-        return title, []
-    longest_first = sorted(known, key=len, reverse=True)
-    pattern = re.compile(
-        r"(?<!\w)(?:" + "|".join(re.escape(long_form) for long_form in longest_first) + r")(?!\w)",
-        re.IGNORECASE,
-    )
-    used = set()
-
-    def short(match: re.Match) -> str:
-        used.add(known[match.group().lower()])
-        return known[match.group().lower()]
-
-    return pattern.sub(short, title), sorted(used)
+    patterns = [(_whole_word(pattern), short) for pattern, short in known.items()]
+    patterns = [(compiled, short) for compiled, short in patterns if compiled is not None]
+    pieces, used, position = [], set(), 0
+    while patterns:
+        found = [(compiled.search(title, position), short) for compiled, short in patterns]
+        found = [(match, short) for match, short in found if match]
+        if not found:
+            break
+        match, short = min(found, key=lambda item: item[0].start())
+        pieces += [title[position : match.start()], short]
+        used.add(short)
+        position = match.end()
+    return "".join(pieces) + title[position:], sorted(used)
 
 
 def ownable(window_name: str) -> bool:
