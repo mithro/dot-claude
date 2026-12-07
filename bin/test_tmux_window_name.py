@@ -280,6 +280,9 @@ class AbbreviateTest(unittest.TestCase):
             "crowdsupply die count": "cs die count",
             "Crowd Supply and CROWD-SUPPLY": "cs and cs",
             "crowdsupplying": "crowdsupplying",
+            "Chrome extension to fix bit.ly links": "cr extension to fix bit.ly links",
+            "Dedicated Chrome profile, chrome_tabs": "Dedicated cr profile, cr_tabs",
+            "chromeext skill and chromium": "chromeext skill and chromium",
         }
         for title, expected in boards.items():
             with self.subTest(title=title):

@@ -1,5 +1,6 @@
 {
   "abbreviations": {
+    "chrome": "cr",
     "crowd.?supply": "cs",
     "fpgas.?onlines?": "fo",
     "orange.?pis?": "opi",
