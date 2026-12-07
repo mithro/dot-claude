@@ -133,6 +133,27 @@ titles: `9:✳tmux-name-hook` beside a manual `2:tmux-org`. The marker is the
 ownership record, so it survives tmux-resurrect, and typing any name without
 it takes the window back permanently.
 
+**Known abbreviations** (added 2026-12-07, user's request).
+`bin/tmux_window_name.json` holds `{"abbreviations": {"wafer.?spaces?": "ws",
+"fpgas.?onlines?": "fo", "tiny.?tapeouts?": "tt"}}`. It sits beside the script,
+not in the Claude directory, so every host gets the same list by pulling. Each
+long form is a regular expression (user's request), matched in any case and
+only as a whole word, where a word ends at anything but a letter or digit
+(`_` ends one, so `tiny_tapeout_demo` gives `tt_demo` and then `tt-demo`;
+`tinytapeout8` is left alone). Only the first 2000 characters of a title are
+searched, and a match that takes no characters is passed over. An unescaped `.` is any character, so `fpgas.?onlines?`
+also covers `fpgas-online`. On a changed title, and only then, the title is
+gone through once, left to right, and each match is replaced by its short form
+before the fits test, so `wafer.space rebase` is `ws-rebase` with no model
+call. Where two expressions match at the same place the one listed first wins,
+and none sees another's output. A title that still does not fit goes to the
+model already abbreviated, with a note naming the short forms to keep. The
+model's cache goes by what it was asked, so changing the list asks again. A
+short form must be made of what a name is made of; an entry that is not, an
+expression that does not compile or that matches nothing at all, or a file
+that cannot be read, is named on stderr and left out. The title in the state file stays
+as Claude Code sent it.
+
 **Known limits.**
 
 - An auto name can outlive its title: if a window is `✳gsheets-fix` and the

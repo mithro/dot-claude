@@ -19,12 +19,20 @@ with an unchanged title costs one small file read and runs nothing. The names
 the model gave are kept in the Claude directory (cache/tmux-window-name), so a
 title is asked about once, reboots included.
 
+tmux_window_name.json, beside this file, lists known abbreviations as
+regular expressions (`tiny.?tapeout` is always `tt`), matched as whole words
+in any case. They are put into the title before anything
+else, so they also make titles fit that otherwise would go to the model. The
+file is read only when a title has changed.
+
 stdlib only: this runs inside the status line, on every refresh.
 """
 
 import hashlib
+import json
 import os
 import pathlib
+import re
 import string
 import subprocess
 import sys
@@ -66,6 +74,116 @@ def mechanical_name(title: str) -> str | None:
         return None
     name = "-".join("".join(char if char in LETTERS else " " for char in lowered).split())
     return name if valid_name(name) else None
+
+
+CONFIG_FILE = pathlib.Path(__file__).with_name("tmux_window_name.json")
+
+
+def _short_form(value: object) -> bool:
+    """Whether value can stand in a window name: words of a-z and 0-9, dashes between."""
+    return isinstance(value, str) and all(word and LETTERS.issuperset(word) for word in value.split("-"))
+
+
+def _whole_word(pattern: str) -> re.Pattern:
+    """pattern compiled to match whole words in any case; ValueError says why it cannot be."""
+    if not pattern.strip():
+        raise ValueError("no pattern")
+    try:
+        # On its own first: `a)|(?:b` would close the group below, and compile.
+        re.compile(pattern)
+        # A word ends at anything but a letter or a digit. `_` ends one, as it
+        # does in a name: `tiny_tapeout_demo` is three words.
+        compiled = re.compile(rf"(?<![^\W_])(?:{pattern})(?![^\W_])", re.IGNORECASE)
+    except (re.error, RecursionError, OverflowError) as error:
+        raise ValueError(f"not a usable regular expression: {error}") from None
+    if compiled.search(""):
+        raise ValueError("matches the empty string")
+    return compiled
+
+
+def load_abbreviations() -> dict[str, str]:
+    """CONFIG_FILE's `abbreviations`: regular expression for a long form -> its short form.
+
+    A missing file is no abbreviations. A file or an entry that cannot be
+    used is left out and named on stderr; naming goes on without it.
+    """
+    try:
+        content = CONFIG_FILE.read_bytes()
+    except FileNotFoundError:
+        return {}
+    except OSError as error:
+        sys.stderr.write(f"{CONFIG_FILE}: {error}\n")
+        return {}
+    try:
+        entries = json.loads(content).get("abbreviations", {}).items()
+    except (ValueError, AttributeError, RecursionError) as error:
+        sys.stderr.write(f"{CONFIG_FILE}: not an object with an `abbreviations` object: {error!r}\n")
+        return {}
+    known = {}
+    for pattern, short in entries:
+        try:
+            if not _short_form(short):
+                raise ValueError(f"{short!r} is not words of a-z and 0-9 joined by dashes")
+            _whole_word(pattern)
+        except ValueError as error:
+            sys.stderr.write(f"{CONFIG_FILE}: abbreviation {pattern!r} left out: {error}\n")
+        else:
+            known[pattern] = short
+    return known
+
+
+# How much of a title is searched for long forms. No name comes from further in.
+MAX_SCAN_CHARS = 2000
+
+
+def _next_match(compiled: re.Pattern, text: str, position: int) -> re.Match | None:
+    """The first match at or after position that takes at least one character."""
+    while position < len(text):
+        match = compiled.search(text, position)
+        if match is None or match.end() > match.start():
+            return match
+        # `(?<=-)` matches between two characters: taken as a match it would
+        # be found again at the same place, for ever.
+        position = match.start() + 1
+    return None
+
+
+def abbreviate(title: str, known: dict[str, str], limit: int | None = None) -> tuple[str, list[str]]:
+    """(title with every known long form replaced by its short form, the short forms put in).
+
+    The long forms are regular expressions, matched as whole words in any
+    case. The title is gone through once, left to right: where two match at
+    the same place the one listed first wins, and none sees another's output.
+
+    With limit, the result is cut to that many characters, and a short form
+    counts as put in only if all of it is within them.
+    """
+    scanned, rest = title[:MAX_SCAN_CHARS], title[MAX_SCAN_CHARS:]
+    patterns = []  # [compiled, short form, its next match]
+    for pattern, short in known.items():
+        try:
+            compiled = _whole_word(pattern)
+        except ValueError:
+            continue
+        patterns.append([compiled, short, _next_match(compiled, scanned, 0)])
+    pieces, used, position, length = [], set(), 0, 0
+    while limit is None or length < limit:
+        for entry in patterns:
+            # Still the pattern's first match from here, unless it began in
+            # what another pattern has since taken.
+            if entry[2] is not None and entry[2].start() < position:
+                entry[2] = _next_match(entry[0], scanned, position)
+        found = [entry for entry in patterns if entry[2] is not None]
+        if not found:
+            break
+        _, short, match = min(found, key=lambda entry: entry[2].start())
+        pieces += [scanned[position : match.start()], short]
+        length += match.start() - position + len(short)
+        if limit is None or length <= limit:
+            used.add(short)
+        position = match.end()
+    result = "".join(pieces) + scanned[position:] + rest
+    return (result if limit is None else result[:limit]), sorted(used)
 
 
 def ownable(window_name: str) -> bool:
@@ -206,7 +324,14 @@ def update(session: object) -> None:
     if read_title(key) == title:
         return
     pane = os.environ["TMUX_PANE"]
-    name = mechanical_name(title)
+    try:
+        short = abbreviate(title, load_abbreviations())[0]
+    except Exception:
+        # Whatever is wrong with the abbreviations, the title is still handled
+        # and recorded, so it is reported once and not on every refresh.
+        traceback.print_exc()
+        short = title
+    name = mechanical_name(short)
     if name is not None:
         # Recorded after: a refresh cancelled part way through tries again.
         apply_name(pane, name)
@@ -365,12 +490,26 @@ def model_name(title: str) -> tuple[bool, str | None]:
 MAX_TITLE_CHARS = 200
 
 
+def question(title: str) -> str:
+    """What the model is asked about title: its start, with the known abbreviations in."""
+    try:
+        asked, used = abbreviate(title, load_abbreviations(), MAX_TITLE_CHARS)
+    except Exception:
+        traceback.print_exc()  # To worker.log.
+        asked, used = title[:MAX_TITLE_CHARS], []
+    if used:
+        # Otherwise it spells them out again, or shortens them further.
+        kept = ", ".join(f"`{abbreviation}`" for abbreviation in used)
+        asked += f"\n\n(Established short names, keep them exactly as written: {kept}.)"
+    return asked
+
+
 def worker(key: str, pane: str) -> int:
     """Get a name for the pane's recorded title from the model and give it to its window."""
     title = read_title(key)
     if not title:
         return 0
-    asked = title[:MAX_TITLE_CHARS]
+    asked = question(title)
     answered, name = cached_name(asked)
     if not answered:
         answered, name = model_name(asked)
