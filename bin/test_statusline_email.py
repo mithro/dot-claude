@@ -138,6 +138,7 @@ class ProfileTestCase(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        os.environ.pop("CLAUDE_PROFILE", None)
         # Run inside tmux, main() must not find the developer's window to name.
         os.environ.pop("TMUX", None)
         os.environ.pop("TMUX_PANE", None)
@@ -197,13 +198,69 @@ class ClaudeProfileColourTest(ProfileTestCase):
             "sys.stdin", io.StringIO('{"workspace": {"current_dir": "/w"}}')
         ), contextlib.redirect_stdout(out):
             self.assertEqual(statusline.main(), 0)
-        self.assertEqual(out.getvalue(), "\033[38;5;35m(me@example.com)\033[0m \033[01;34m/w\033[00m\n")
+        self.assertEqual(
+            out.getvalue(), "\033[38;5;35m(me@example.com / claude)\033[0m \033[01;34m/w\033[00m\n"
+        )
+
+
+class ProfileNameTest(ProfileTestCase):
+    """The profile shown beside the account."""
+
+    def name(self, **env):
+        with mock.patch.dict(os.environ, env):
+            return statusline.profile_name()
+
+    def test_no_config_dir_is_default(self):
+        self.assertEqual(self.name(), "default")
+
+    def test_dot_claude_is_default(self):
+        self.assertEqual(self.name(CLAUDE_CONFIG_DIR=str(self.home / ".claude")), "default")
+        self.assertEqual(self.name(CLAUDE_CONFIG_DIR=str(self.home / ".claude") + "/"), "default")
+
+    def test_profile_directory(self):
+        self.assertEqual(self.name(CLAUDE_CONFIG_DIR=str(self.home / ".claude-work")), "work")
+        self.assertEqual(self.name(CLAUDE_CONFIG_DIR=str(self.home / ".claude-me-mith-ro") + "/"), "me-mith-ro")
+
+    def test_other_directory_is_its_name(self):
+        self.assertEqual(self.name(CLAUDE_CONFIG_DIR="/srv/elsewhere"), "elsewhere")
+
+    def test_claude_profile_wins(self):
+        self.assertEqual(
+            self.name(CLAUDE_PROFILE="named", CLAUDE_CONFIG_DIR=str(self.home / ".claude-work")), "named"
+        )
+
+    def test_empty_claude_profile_is_ignored(self):
+        self.assertEqual(self.name(CLAUDE_PROFILE=" ", CLAUDE_CONFIG_DIR=str(self.home / ".claude-work")), "work")
+
+    def test_bare_prefix_is_unknown(self):
+        self.assertEqual(self.name(CLAUDE_CONFIG_DIR=str(self.home / ".claude-")), statusline.UNKNOWN)
+
+    def test_control_characters_are_dropped(self):
+        self.assertEqual(self.name(CLAUDE_PROFILE="a\033[2Jb\n"), "a[2Jb")
+
+    def test_account_part_names_the_profile(self):
+        self.fake_profile()
+        claude_dir = self.home / ".claude-work"
+        claude_dir.mkdir()
+        (claude_dir / ".claude.json").write_text(
+            json.dumps({"oauthAccount": {"emailAddress": "me@example.com"}})
+        )
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(claude_dir)}):
+            self.assertEqual(statusline.account_part(), "\033[38;5;35m(me@example.com / work)\033[0m")
+
+    def test_unknown_account_still_names_the_profile(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.home / ".claude-work")}):
+            self.assertEqual(statusline.account_part(), "(??? / work)")
+
+    def test_coloured_without_a_profile_is_the_account_alone(self):
+        self.fake_profile()
+        self.assertEqual(statusline.coloured("me@example.com"), "\033[38;5;35m(me@example.com)\033[0m")
 
 
 class WindowNameTest(ProfileTestCase):
     """main() hands the session to tmux_window_name, and survives whatever it does."""
 
-    LINE = "(???) \033[01;34m/a\033[00m\n"
+    LINE = "(??? / default) \033[01;34m/a\033[00m\n"
 
     def run_main(self, stdin: str, module):
         out, err = io.StringIO(), io.StringIO()
