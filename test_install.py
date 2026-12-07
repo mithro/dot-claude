@@ -142,6 +142,21 @@ class ExistingDirectoryTest(InstallTestCase):
         self.assertEqual(self.run_install(), 1)
         self.assertEqual((self.claude / "settings.json").resolve(), other.resolve())
 
+    def test_directory_linked_into_the_checkout_is_a_conflict(self):
+        # ~/.claude/bin -> <checkout>/bin: the status line script there is the
+        # checkout's own file, and must not be unlinked as an identical copy.
+        (self.claude / "bin").symlink_to(self.repo / "bin")
+        source = self.repo / "bin" / "statusline-email.py"
+        self.assertEqual(self.run_install(), 1)
+        self.assertTrue(source.is_file())
+        self.assertFalse(source.is_symlink())
+        self.assertEqual(source.read_text(), "tracked bin/statusline-email.py\n")
+        self.assertTrue(
+            any("CONFLICT" in l and str(self.claude / "bin") in l for l in self.lines)
+        )
+        # The other links are still made.
+        self.assertTrue((self.claude / "settings.json").is_symlink())
+
     def test_directory_in_the_way_is_a_conflict(self):
         (self.claude / "CLAUDE.md").mkdir()
         self.assertEqual(self.run_install(), 1)
