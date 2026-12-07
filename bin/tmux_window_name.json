@@ -3,6 +3,8 @@
     "chrome": "cr",
     "crowd.?supply": "cs",
     "fpgas.?onlines?": "fo",
+    "github": "gh",
+    "google": "gg",
     "orange.?pis?": "opi",
     "raspberry.?pis?": "rpi",
     "tiny.?tapeouts?": "tt",
