@@ -277,6 +277,9 @@ class AbbreviateTest(unittest.TestCase):
             "orangepi_zero bringup": "opi_zero bringup",
             "raspberry pie recipe": "raspberry pie recipe",
             "rpi networking": "rpi networking",
+            "crowdsupply die count": "cs die count",
+            "Crowd Supply and CROWD-SUPPLY": "cs and cs",
+            "crowdsupplying": "crowdsupplying",
         }
         for title, expected in boards.items():
             with self.subTest(title=title):
