@@ -283,6 +283,23 @@ class AbbreviateTest(unittest.TestCase):
             "Chrome extension to fix bit.ly links": "cr extension to fix bit.ly links",
             "Dedicated Chrome profile, chrome_tabs": "Dedicated cr profile, cr_tabs",
             "chromeext skill and chromium": "chromeext skill and chromium",
+            "GitHub Actions cache, github.com": "gha cache, gh.com",
+            "github_action runner, GitHub CLI": "gha runner, gh CLI",
+            "githubs and github3": "githubs and github3",
+            "Google Sheets layout, google_drive": "gsheets layout, gdrive",
+            "googlesheet import, Google Docs": "gsheets import, gdocs",
+            "Google Doc, google-slides, Google Slide": "gdocs, gslides, gslides",
+            "Google Forms export, googleform": "gforms export, gforms",
+            "Google Cloud, google docstring": "gg Cloud, gg docstring",
+            "Google Drawings export, googledrawing": "gdraw export, gdraw",
+            "Google Calendar sync, google calendars": "gcal sync, gcal",
+            "google calender, Google Calandar, googlecalander": "gcal, gcal, gcal",
+            "Google Meet link, google_chat bot": "gmeet link, gchat bot",
+            "Google meeting, google chatter": "gg meeting, gg chatter",
+            "googled it, googleapis": "googled it, googleapis",
+            "Microsoft Teams, microsofts": "ms Teams, microsofts",
+            "GlobalFoundries PDK, global foundries": "gf PDK, gf",
+            "SkyWater 130, sky-water, skywaters": "sky 130, sky, skywaters",
         }
         for title, expected in boards.items():
             with self.subTest(title=title):
