@@ -1,3 +1,6 @@
 {
-  "cleanupPeriodDays": 1095
+  "cleanupPeriodDays": 1095,
+  "env": {
+    "DISABLE_AUTOUPDATER": "1"
+  }
 }
