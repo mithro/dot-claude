@@ -14,6 +14,11 @@ else the directory's name without its `.claude-` (`~/.claude-work` is `work`,
 `~/.claude` is `default`). One account can be logged in to several profiles,
 so the account alone does not say which settings and plugins are loaded.
 
+In an account's own profile (the profile named as the account, `me@mith.ro`,
+or dashed, `me-mith-ro`) the profile is not repeated: the line is
+`(⌂me@mith.ro) /home/tim/local`, with the mark claude-profile's picker
+gives that profile.
+
 Claude Code pipes session JSON to a status line command on stdin, but that
 JSON does not carry the account. The login is stored in ~/.claude.json (or
 $CLAUDE_CONFIG_DIR/.claude.json) under "oauthAccount", so read it from there.
@@ -264,9 +269,27 @@ def colour_for(email: str) -> int:
     return RESERVED_COLOUR
 
 
+# claude-profile's picker marks an account's own profile with this.
+OWN_PROFILE_MARK = "\u2302"  # ⌂ HOUSE
+
+
+def is_own_profile(email: str, profile: str) -> bool:
+    """Whether `profile` is the account's own: named as the account, or dashed.
+
+    The rule is claude-profile's (its README, "An account's own profile";
+    config.Dashed in mithro/go-claude-profile): `me@example.org`, or the same
+    with `@` and `.` written as `-`.
+    """
+    own = normalise(email)
+    return bool(own) and profile.lower() in (own, own.replace("@", "-").replace(".", "-"))
+
+
 def coloured(email: str, profile: str = "") -> str:
-    """`(email)`, or `(email / profile)`, in the account's colour."""
-    label = f"{email} / {profile}" if profile else email
+    """The account, in its colour: `(⌂email)` in its own profile, else `(email / profile)`."""
+    if profile and is_own_profile(email, profile):
+        label = f"{OWN_PROFILE_MARK}{email}"
+    else:
+        label = f"{email} / {profile}" if profile else email
     return f"\033[38;5;{colour_for(email)}m({label})\033[0m"
 
 

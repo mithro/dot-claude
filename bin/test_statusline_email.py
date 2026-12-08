@@ -67,6 +67,25 @@ class ReservedColourTest(unittest.TestCase):
     def test_whole_status_line_for_an_unconfigured_account(self):
         self.assertEqual(statusline.coloured("me@example.com"), "\033[38;5;243m(me@example.com)\033[0m")
 
+    def test_own_profile_shows_only_the_marked_account(self):
+        for profile in ("me@example.com", "me-example-com", "Me-Example-Com"):
+            with self.subTest(profile=profile):
+                self.assertEqual(
+                    statusline.coloured("me@example.com", profile), "\033[38;5;243m(\u2302me@example.com)\033[0m"
+                )
+
+    def test_another_profile_is_still_named(self):
+        for profile in ("work", "default", "me-example", "other-example-com", "me-example-com-2"):
+            with self.subTest(profile=profile):
+                self.assertEqual(
+                    statusline.coloured("me@example.com", profile),
+                    f"\033[38;5;243m(me@example.com / {profile})\033[0m",
+                )
+
+    def test_own_profile_ignores_the_account_s_case(self):
+        self.assertTrue(statusline.is_own_profile("Me@Example.com", "me-example-com"))
+        self.assertFalse(statusline.is_own_profile("", ""))
+
     def test_pinned_wins_over_reserved(self):
         for email, xterm in statusline.PINNED_COLOURS.items():
             with self.subTest(email=email):
