@@ -24,27 +24,28 @@ Full access means the reviewer had, and used:
 - the pull request, with `gh pr view` and `gh pr diff`;
 - a shell, in which it ran the tests and whatever the change affects.
 
-Only what does not exist (no pull request yet, no tests, nothing to run) or
-cannot be run on this machine at all may be missing. The reviewer then names it
-and why, and you pass that on to the user. A reviewer without the checkout, the
-diff or a shell is never excused.
+Only this may be missing: what does not exist (no pull request, no tests,
+nothing to run), what cannot be run on this machine at all, and what must not be
+run for a review because it would change a live system, spend money or use real
+accounts. The reviewer then names it and why, and you pass that on to the user.
+A reviewer without the checkout, the diff or a shell is never excused.
 
 When a sub-agent reviews a change, or a pull request is to be merged because
 one did:
 
-1. Use a sub-agent that did not write the code, of a type that has the Bash
-   tool and is meant for more than searching, such as `general-purpose`. Check
-   the type's tool list first. `feature-dev:code-reviewer` has no Bash: never
-   use it for this.
+1. Use an independent sub-agent: one that did not write the code and is not a
+   fork of the session that did, of a type that has the Bash tool and is meant
+   for more than searching, such as `general-purpose`. Check the type's tool
+   list first. `feature-dev:code-reviewer` has no Bash: never use it for this.
 2. Give it the checkout, the base and head commits and the pull request number.
    Have it start by confirming that it has that diff, and end with what it ran
    and what it could not see or run.
 3. Read that last part before the verdict. If it is missing, or shows access
    the reviewer did not have or did not use, the review does not count: fix the
    cause and have the change reviewed again. Still check any bug it reported.
-4. A commit pushed after the review has not been reviewed, however small. The
-   same reviewer may check it, from the old head commit to the new one, with
-   the same access.
+4. A commit pushed after the review has not been reviewed, however small: do
+   not merge on the earlier review until it has been. The same reviewer may
+   check it, from the old head commit to the new one, with the same access.
 
 Checks made along the way, such as a task's reviewer given only a diff file,
 are fine, but they are not this review.
