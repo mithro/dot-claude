@@ -12,30 +12,43 @@ plugin is not installed or not enabled: say so, do not carry on without them.
 ## Code review by sub-agents
 
 A code review counts only if the reviewer had full access to the code and to
-the pull request. A report from a sub-agent without it is not a review: never
-call it one, never count it towards "reviewed", and never merge on it.
+the pull request, and used it. A report from a sub-agent without it is not a
+review, whatever its verdict: never call it one, never count it towards
+"reviewed", and never merge on it.
 
-Full access means the reviewer could, and did:
+Full access means the reviewer had, and used:
 
-- get the exact diff under review with `git diff <base> <head>` (a fetched or
-  summarised diff is not the diff);
-- read any file of the repository at that head commit;
-- read the pull request, with `gh pr view` and `gh pr diff`;
-- run the code and its tests.
+- the repository checked out at the head commit, able to read any file in it;
+- the exact diff, which it got itself with git from the merge base to the head
+  commit, not one pasted, summarised or fetched from a web page for it;
+- the pull request, with `gh pr view` and `gh pr diff`;
+- a shell, in which it ran the tests and whatever the change affects.
 
-So, for every pull request, before it is merged:
+Only what does not exist (no pull request yet, no tests, nothing to run) or
+cannot be run on this machine at all may be missing. The reviewer then names it
+and why, and you pass that on to the user. A reviewer without the checkout, the
+diff or a shell is never excused.
 
-1. Start an independent reviewer of its own for it: a sub-agent that did not
-   write the code, of a type that has the Bash tool. Check the type's tool list
-   first. `feature-dev:code-reviewer` has no Bash: do not use it for this.
+When a sub-agent reviews a change, or a pull request is to be merged because
+one did:
+
+1. Use a sub-agent that did not write the code, of a type that has the Bash
+   tool and is meant for more than searching, such as `general-purpose`. Check
+   the type's tool list first. `feature-dev:code-reviewer` has no Bash: never
+   use it for this.
 2. Give it the checkout, the base and head commits and the pull request number.
    Have it start by confirming that it has that diff, and end with what it ran
    and what it could not see or run.
-3. Read that last part before the verdict. If it lacked any of the access
-   above, throw the review away, fix the access and review again. "Merge" from
-   a reviewer that could not see the code means nothing.
-4. A commit pushed after the review has not been reviewed, however small: have
-   it reviewed before merging.
+3. Read that last part before the verdict. If it is missing, or shows access
+   the reviewer did not have or did not use, the review does not count: fix the
+   cause and have the change reviewed again. Still check any bug it reported.
+4. A commit pushed after the review has not been reviewed, however small. The
+   same reviewer may check it, from the old head commit to the new one, with
+   the same access.
 
-When asked whether something was reviewed, say what the reviewer could not see
-or run in the first sentence, not in a footnote.
+Checks made along the way, such as a task's reviewer given only a diff file,
+are fine, but they are not this review.
+
+Whenever you say that something was reviewed, asked or not, say with it what
+the reviewer could not see or run. If no review counts, or the user waived it,
+say "not reviewed".
