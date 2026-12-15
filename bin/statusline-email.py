@@ -3,10 +3,10 @@
 # requires-python = ">=3.10"
 # dependencies = []
 # ///
-"""Claude Code status line: account, profile, cwd; context, cache, quota left.
+"""Claude Code status line: account, profile, cwd; context, cache, quota used.
 
 Prints e.g. `(me@mith.ro / work) /home/tim/local`, and at the right of the
-row `ctx 46%  cache 12:04  5h 76% left (2h 14m) 88% left (4d 9h)`. The
+row `ctx 46%  cache 12:04PM  5h 24% (2h 14m) 7d 12% (4d 9h)`. The
 working directory comes from the session JSON on stdin
 (workspace.current_dir, then cwd).
 
@@ -45,14 +45,17 @@ claude-profile's other tools.
 The right of the row is all from the session JSON, and each part is left out
 when Claude Code did not send it (most are missing until the session's first
 API response). `ctx` is context_window.used_percentage, how full the context
-window is. `cache` is prompt_cache: the local time at which the prompt cache
+window is. `cache` is prompt_cache: the time at which the prompt cache
 expires (expires_at) while it is warm, `cold` once it is not. It is a clock
 time and not a countdown because the line is only redrawn when something
-happens, and the cache expires while nothing does.
+happens, and the cache expires while nothing does. It is written as the clock
+in the tmux status line is (CLOCK_ZONE, CLOCK_FORMAT), whatever the machine's
+own zone, so the two can be compared at a glance.
 
 The quota is the session JSON's rate_limits: for each window in it
 (five_hour, seven_day, and any other Claude Code sends) the share of the limit
-still unused, and in brackets the time until the window resets. Claude Code
+used, and in brackets the time until the window resets. Each is named (`5h`,
+`7d`), but the week alone on the line is not: `12% (4d 9h)`. Claude Code
 sends rate_limits only to a claude.ai subscriber (or behind a gateway with a
 spend limit), only after the session's first API response, and only the
 windows that apply, so the quota can be missing or partial; nothing is shown
@@ -68,6 +71,7 @@ does can change the line or the exit status: a failure there is a traceback on
 stderr.
 """
 
+import datetime
 import json
 import math
 import os
@@ -79,6 +83,7 @@ import sys
 import time
 import traceback
 import unicodedata
+import zoneinfo
 
 # Shown in place of any part (account, directory) we cannot find.
 UNKNOWN = "???"
@@ -393,19 +398,21 @@ def account_part() -> str:
 
 
 # Windows shown first, in this order, under these names; any other window
-# follows by name, under its key (seven_day_opus is `opus`). The weekly limit
-# has no name: it is the limit, and the quota with no name in front of it.
-WINDOW_LABELS = {"five_hour": "5h", "seven_day": "", "spend_limit": "spend"}
+# follows by name, under its key (seven_day_opus is `7d opus`).
+WINDOW_LABELS = {"five_hour": "5h", "seven_day": "7d", "spend_limit": "spend"}
 # xterm colours of the right of the row: grey, then yellow and red as a
 # warning. The levels are those of Claude Code's own usage meter (75% and 90%
 # used), for the context window as for a rate limit window.
 QUOTA_COLOUR = "38;5;245"
 WARNING_COLOUR = "33"
 CRITICAL_COLOUR = "31"
-QUOTA_LOW = (25, WARNING_COLOUR)  # percent left, at or under which: yellow
-QUOTA_OUT = (10, CRITICAL_COLOUR)  # red
-CONTEXT_HIGH = (75, WARNING_COLOUR)  # percent used, at or over which: yellow
-CONTEXT_FULL = (90, CRITICAL_COLOUR)  # red
+USED_HIGH = (75, WARNING_COLOUR)  # percent used, at or over which: yellow
+USED_FULL = (90, CRITICAL_COLOUR)  # red
+# The clock of the tmux status line, so a time here reads as the time there.
+# A copy of status-right in ~/.tmux.conf, which runs
+# `TZ="Australia/Adelaide" date +"%I:%M%p"`: change them together.
+CLOCK_ZONE = "Australia/Adelaide"
+CLOCK_FORMAT = "%I:%M%p"
 # Columns kept free at the end of the row. Claude Code's statusline page: "make
 # it at least four columns narrower than the terminal", or it is cut short.
 RIGHT_MARGIN = 4
@@ -432,12 +439,17 @@ def format_remaining(seconds: float) -> str:
     return f"{minutes}m"
 
 
-def window_label(key: str) -> str:
-    """The short name of a rate limit window, from its key in rate_limits."""
+def window_label(key: str, alone: bool = False) -> str:
+    """The short name of a rate limit window, from its key in rate_limits.
+
+    `alone`, as the one window on the line, the week needs no name: seven_day
+    is "", and seven_day_opus is `opus`.
+    """
     for known in ("five_hour", "seven_day"):
-        if key.startswith(known + "_"):
+        if key == known or key.startswith(known + "_"):
+            name = "" if alone and known == "seven_day" else WINDOW_LABELS[known]
             rest = key[len(known) + 1 :].replace("_", " ")
-            return printable(f"{WINDOW_LABELS[known]} {rest}".strip())
+            return printable(f"{name} {rest}".strip())
     return printable(WINDOW_LABELS.get(key, key.replace("_", " ")))
 
 
@@ -446,13 +458,37 @@ def is_number(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
-def window_part(key: str, window: object, now: float) -> str:
-    """One window, e.g. `5h 76% left (2h 14m)` in its colour; "" if it has no quota."""
+def used_percent(value: float) -> int:
+    """A percentage used as Claude Code's /usage shows it: 0 to 100, to the nearest."""
+    return int(min(100.0, max(0.0, value)) + 0.5)
+
+
+def used_colour(used: int) -> str:
+    colour = QUOTA_COLOUR
+    for threshold, warning in (USED_HIGH, USED_FULL):
+        if used >= threshold:
+            colour = warning
+    return colour
+
+
+def clock(when: float) -> str:
+    """A time as the tmux status line writes it: `12:04PM`, in CLOCK_ZONE.
+
+    In the machine's own zone if it has no data for CLOCK_ZONE.
+    """
+    try:
+        zone = zoneinfo.ZoneInfo(CLOCK_ZONE)
+    except (zoneinfo.ZoneInfoNotFoundError, OSError, ValueError):
+        zone = None
+    return datetime.datetime.fromtimestamp(when, zone).strftime(CLOCK_FORMAT)
+
+
+def window_part(key: str, window: object, now: float, alone: bool = False) -> str:
+    """One window, e.g. `5h 24% (2h 14m)` in its colour; "" if it has no quota."""
     if not isinstance(window, dict) or not is_number(window.get("used_percentage")):
         return ""
-    # Rounded down: never show quota that is not there.
-    left = int(min(100.0, max(0.0, 100.0 - window["used_percentage"])))
-    text = f"{window_label(key)} {left}% left".strip()
+    used = used_percent(window["used_percentage"])
+    text = f"{window_label(key, alone)} {used}%".strip()
     resets_at = window.get("resets_at")
     if is_number(resets_at):
         if resets_at <= now:
@@ -460,11 +496,7 @@ def window_part(key: str, window: object, now: float) -> str:
             # Claude Code drops such a window itself; this is for a late run.
             return ""
         text += f" ({format_remaining(resets_at - now)})"
-    colour = QUOTA_COLOUR
-    for threshold, warning in (QUOTA_LOW, QUOTA_OUT):
-        if left <= threshold:
-            colour = warning
-    return tinted(text, colour)
+    return tinted(text, used_colour(used))
 
 
 def context_part(session: object) -> str:
@@ -473,16 +505,12 @@ def context_part(session: object) -> str:
     used = context.get("used_percentage") if isinstance(context, dict) else None
     if not is_number(used):
         return ""
-    used = int(min(100.0, max(0.0, used)))
-    colour = QUOTA_COLOUR
-    for threshold, warning in (CONTEXT_HIGH, CONTEXT_FULL):
-        if used >= threshold:
-            colour = warning
-    return tinted(f"ctx {used}%", colour)
+    used = used_percent(used)
+    return tinted(f"ctx {used}%", used_colour(used))
 
 
 def cache_part(session: object, now: float) -> str:
-    """When the prompt cache expires, as local time: `cache 12:04`, or `cache cold`."""
+    """When the prompt cache expires: `cache 12:04PM`, or `cache cold`."""
     cache = session.get("prompt_cache") if isinstance(session, dict) else None
     warm = cache.get("warm") if isinstance(cache, dict) else None
     if not isinstance(warm, bool):
@@ -492,11 +520,11 @@ def cache_part(session: object, now: float) -> str:
         return tinted("cache cold", WARNING_COLOUR)
     if not is_number(expires_at):
         return tinted("cache warm", QUOTA_COLOUR)
-    return tinted(time.strftime("cache %H:%M", time.localtime(expires_at)), QUOTA_COLOUR)
+    return tinted(f"cache {clock(expires_at)}", QUOTA_COLOUR)
 
 
 def quota_part(session: object, now: float) -> str:
-    """The quota left in each of the session's rate limit windows; "" if none."""
+    """The quota used in each of the session's rate limit windows; "" if none."""
     limits = session.get("rate_limits") if isinstance(session, dict) else None
     if not isinstance(limits, dict):
         return ""
@@ -504,8 +532,8 @@ def quota_part(session: object, now: float) -> str:
     others = sorted(key for key in limits if isinstance(key, str) and key not in WINDOW_LABELS)
     # Per-model windows sit with the window they belong to, before the spend limit.
     order = [key for key in known if key != "spend_limit"] + others + [key for key in known if key == "spend_limit"]
-    parts = (window_part(key, limits[key], now) for key in order)
-    return " ".join(part for part in parts if part)
+    shown = [key for key in order if window_part(key, limits[key], now)]
+    return " ".join(window_part(key, limits[key], now, alone=len(shown) == 1) for key in shown)
 
 
 def display_width(text: str) -> int:

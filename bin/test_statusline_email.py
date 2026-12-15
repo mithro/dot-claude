@@ -570,15 +570,26 @@ class WindowLabelTest(unittest.TestCase):
     def test_labels(self):
         for key, label in (
             ("five_hour", "5h"),
-            ("seven_day", ""),
-            ("seven_day_opus", "opus"),
-            ("seven_day_oauth_apps", "oauth apps"),
+            ("seven_day", "7d"),
+            ("seven_day_opus", "7d opus"),
+            ("seven_day_oauth_apps", "7d oauth apps"),
             ("spend_limit", "spend"),
             ("monthly", "monthly"),
             ("x\033[2J_y", "x[2J y"),
         ):
             with self.subTest(key=key):
                 self.assertEqual(statusline.window_label(key), label)
+
+    def test_alone_the_week_needs_no_name(self):
+        for key, label in (
+            ("five_hour", "5h"),
+            ("seven_day", ""),
+            ("seven_day_opus", "opus"),
+            ("spend_limit", "spend"),
+            ("monthly", "monthly"),
+        ):
+            with self.subTest(key=key):
+                self.assertEqual(statusline.window_label(key, alone=True), label)
 
 
 class QuotaPartTest(unittest.TestCase):
@@ -588,7 +599,7 @@ class QuotaPartTest(unittest.TestCase):
     def test_the_session_claude_code_sent(self):
         # Recorded from Claude Code 2.1.347 on 15 Dec 2026: seven_day only.
         session = limits(seven_day={"used_percentage": 12, "resets_at": 1_797_674_400})
-        self.assertEqual(self.part(session), f"{GREY}88% left (4d 9h){RESET}")
+        self.assertEqual(self.part(session), f"{GREY}12% (4d 9h){RESET}")
 
     def test_five_hour_comes_first_then_seven_day_then_the_rest_by_name(self):
         session = limits(
@@ -599,48 +610,50 @@ class QuotaPartTest(unittest.TestCase):
         )
         self.assertEqual(
             self.part(session),
-            f"{GREY}5h 76% left (2h 14m){RESET} "
-            f"{GREY}58% left (3d 0h){RESET} "
-            f"{GREY}opus 50% left (2d 0h){RESET} "
-            f"{GREY}spend 37% left (10d 0h){RESET}",
+            f"{GREY}5h 24% (2h 14m){RESET} "
+            f"{GREY}7d 41% (3d 0h){RESET} "
+            f"{GREY}7d opus 50% (2d 0h){RESET} "
+            f"{GREY}spend 63% (10d 0h){RESET}",
         )
 
+    def test_two_windows_are_both_named(self):
+        session = limits(
+            seven_day={"used_percentage": 12, "resets_at": NOW + DAY},
+            five_hour={"used_percentage": 30, "resets_at": NOW + HOUR},
+        )
+        self.assertEqual(self.part(session), f"{GREY}5h 30% (1h 0m){RESET} {GREY}7d 12% (1d 0h){RESET}")
+
+    def test_one_window_other_than_the_week_keeps_its_name(self):
+        session = limits(five_hour={"used_percentage": 30, "resets_at": NOW + HOUR})
+        self.assertEqual(self.part(session), f"{GREY}5h 30% (1h 0m){RESET}")
+
+    def test_only_windows_that_are_shown_count(self):
+        # The five-hour window has reset and the spend limit has no percentage:
+        # the week is the one window on the line, so it has no name.
+        session = limits(
+            five_hour={"used_percentage": 99, "resets_at": NOW},
+            seven_day={"used_percentage": 12, "resets_at": NOW + DAY},
+            spend_limit={"used_usd": 3},
+        )
+        self.assertEqual(self.part(session), f"{GREY}12% (1d 0h){RESET}")
+
     def test_colour_warns_as_the_quota_runs_out(self):
-        for used, left, colour in (
-            (74, 26, GREY),
-            (75, 25, YELLOW),
-            (89, 11, YELLOW),
-            (90, 10, RED),
-            (100, 0, RED),
-        ):
+        for used, colour in ((74, GREY), (75, YELLOW), (89, YELLOW), (90, RED), (100, RED)):
             with self.subTest(used=used):
                 session = limits(five_hour={"used_percentage": used, "resets_at": NOW + 60})
-                self.assertEqual(self.part(session), f"{colour}5h {left}% left (1m){RESET}")
+                self.assertEqual(self.part(session), f"{colour}5h {used}% (1m){RESET}")
 
-    def test_never_rounds_up_to_quota_that_is_not_there(self):
-        # 99.6% used is 0.4% left: "0% left", and 0.4% used is not "100% left".
-        for used, left in ((99.6, 0), (0.4, 99), (0, 100)):
+    def test_percentage_is_rounded_to_the_nearest(self):
+        # As Claude Code's /usage shows it: 11.8% used is "12% used".
+        for used, shown in ((11.8, 12), (0.4, 0), (0.5, 1), (99.4, 99), (99.6, 100), (130, 100), (-5, 0)):
             with self.subTest(used=used):
                 session = limits(five_hour={"used_percentage": used, "resets_at": NOW + 60})
-                self.assertIn(f"5h {left}% left", self.part(session))
-
-    def test_out_of_range_percentage_is_clamped(self):
-        for used, left in ((130, 0), (-5, 100)):
-            with self.subTest(used=used):
-                session = limits(five_hour={"used_percentage": used, "resets_at": NOW + 60})
-                self.assertIn(f"5h {left}% left", self.part(session))
+                self.assertIn(f"m5h {shown}% (1m)", self.part(session))
 
     def test_window_without_a_reset_time_shows_the_quota_alone(self):
         for window in ({"used_percentage": 12}, {"used_percentage": 12, "resets_at": "soon"}):
             with self.subTest(window=window):
-                self.assertEqual(self.part(limits(seven_day=window)), f"{GREY}88% left{RESET}")
-
-    def test_window_that_has_already_reset_is_dropped(self):
-        session = limits(
-            five_hour={"used_percentage": 99, "resets_at": NOW},
-            seven_day={"used_percentage": 12, "resets_at": NOW + DAY},
-        )
-        self.assertEqual(self.part(session), f"{GREY}88% left (1d 0h){RESET}")
+                self.assertEqual(self.part(limits(seven_day=window)), f"{GREY}12%{RESET}")
 
     def test_nothing_to_show(self):
         for session in (
@@ -656,6 +669,7 @@ class QuotaPartTest(unittest.TestCase):
             limits(seven_day={"used_percentage": "12"}),
             limits(seven_day={"used_percentage": True}),
             limits(seven_day={"used_percentage": float("nan")}),
+            limits(seven_day={"used_percentage": 99, "resets_at": NOW}),
         ):
             with self.subTest(session=session):
                 self.assertEqual(self.part(session), "")
@@ -673,9 +687,9 @@ class ContextPartTest(unittest.TestCase):
     def test_colour_warns_as_the_context_fills(self):
         for used, shown, colour in (
             (0, 0, GREY),
-            (74.9, 74, GREY),
-            (75, 75, YELLOW),
-            (89.9, 89, YELLOW),
+            (74.4, 74, GREY),
+            (74.5, 75, YELLOW),
+            (89.4, 89, YELLOW),
             (90, 90, RED),
             (100, 100, RED),
             (130, 100, RED),
@@ -695,12 +709,30 @@ class ContextPartTest(unittest.TestCase):
 
 class CachePartTest(unittest.TestCase):
     def setUp(self):
-        # The expiry is shown as local time: pin the zone (UTC+10:30, no DST rule).
-        patcher = mock.patch.dict(os.environ, {"TZ": "TEST-10:30"})
+        # The machine's own zone must not matter: pin one that is not Adelaide's.
+        patcher = mock.patch.dict(os.environ, {"TZ": "UTC"})
         patcher.start()
         time.tzset()
         self.addCleanup(time.tzset)
         self.addCleanup(patcher.stop)
+
+    def test_the_clock_is_the_tmux_status_line_s(self):
+        # ~/.tmux.conf: #(TZ="Australia/Adelaide" date +"%I:%M%p")
+        self.assertEqual((statusline.CLOCK_ZONE, statusline.CLOCK_FORMAT), ("Australia/Adelaide", "%I:%M%p"))
+
+    def test_clock(self):
+        for when, text in (
+            (1_797_298_453, "12:04PM"),  # 15 Dec 2026 01:34:13 UTC, daylight time (+10:30)
+            (1_797_298_453 + 9 * HOUR, "09:04PM"),
+            (1_797_298_453 + 12 * HOUR, "12:04AM"),
+            (1_782_000_000, "09:30AM"),  # 21 Jun 2026 00:00:00 UTC, standard time (+9:30)
+        ):
+            with self.subTest(when=when):
+                self.assertEqual(statusline.clock(when), text)
+
+    def test_clock_without_the_zone_is_the_machine_s(self):
+        with mock.patch.object(statusline.zoneinfo, "ZoneInfo", side_effect=statusline.zoneinfo.ZoneInfoNotFoundError):
+            self.assertEqual(statusline.clock(1_797_298_453), "01:34AM")
 
     def part(self, cache: object) -> str:
         return statusline.cache_part({"prompt_cache": cache}, NOW)
@@ -708,7 +740,7 @@ class CachePartTest(unittest.TestCase):
     def test_the_session_claude_code_sent(self):
         # Recorded from Claude Code 2.1.347 on 15 Dec 2026; 1797298453 is 01:34:13 UTC.
         cache = {"warm": True, "caching_observed": True, "ttl": "1h", "expires_at": 1_797_298_453, "requests": 50}
-        self.assertEqual(self.part(cache), f"{GREY}cache 12:04{RESET}")
+        self.assertEqual(self.part(cache), f"{GREY}cache 12:04PM{RESET}")
 
     def test_cold(self):
         for cache in (
@@ -742,7 +774,7 @@ class RightPartTest(unittest.TestCase):
     def test_context_then_cache_then_quota(self):
         self.assertEqual(
             statusline.right_part(self.SESSION, NOW),
-            f"{GREY}ctx 46%{RESET}  {YELLOW}cache cold{RESET}  {GREY}88% left (1d 0h){RESET}",
+            f"{GREY}ctx 46%{RESET}  {YELLOW}cache cold{RESET}  {GREY}12% (1d 0h){RESET}",
         )
 
     def test_missing_parts_leave_no_gap(self):
@@ -753,7 +785,7 @@ class RightPartTest(unittest.TestCase):
         err = io.StringIO()
         with mock.patch.object(statusline, "cache_part", side_effect=RuntimeError("boom")), contextlib.redirect_stderr(err):
             right = statusline.right_part(self.SESSION, NOW)
-        self.assertEqual(right, f"{GREY}ctx 46%{RESET}  {GREY}88% left (1d 0h){RESET}")
+        self.assertEqual(right, f"{GREY}ctx 46%{RESET}  {GREY}12% (1d 0h){RESET}")
         self.assertIn("RuntimeError: boom", err.getvalue())
 
 
@@ -815,7 +847,7 @@ class QuotaLineTest(ProfileTestCase):
     run_main = WindowNameTest.run_main
     SESSION = json.dumps({"cwd": "/a", **limits(seven_day={"used_percentage": 12, "resets_at": NOW + DAY})})
     LEFT = LINE.rstrip("\n")
-    RIGHT = f"{GREY}88% left (1d 0h){RESET}"
+    RIGHT = f"{GREY}12% (1d 0h){RESET}"
 
     def run_quota(self, columns: str | None):
         with mock.patch.dict(os.environ), mock.patch.object(statusline.time, "time", return_value=NOW):
