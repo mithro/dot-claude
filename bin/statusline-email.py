@@ -54,7 +54,8 @@ own zone, so the two can be compared at a glance.
 
 The quota is the session JSON's rate_limits: for each window in it
 (five_hour, seven_day, and any other Claude Code sends) the share of the limit
-used, and in brackets the time until the window resets. Each is named (`5h`,
+used, and in brackets the time until the window resets (the week's turns
+yellow with under three days to go and red with under one). Each is named (`5h`,
 `7d`), but the week alone on the line is not: `12% (4d 9h)`. Claude Code
 sends rate_limits only to a claude.ai subscriber (or behind a gateway with a
 spend limit), only after the session's first API response, and only the
@@ -411,6 +412,11 @@ WARNING_COLOUR = "33"
 CRITICAL_COLOUR = "31"
 USED_HIGH = (75, WARNING_COLOUR)  # percent used, at or over which: yellow
 USED_FULL = (90, CRITICAL_COLOUR)  # red
+# The time until the week resets has its own warning: yellow with under three
+# days of the week to go, red with under one. Only the week's (seven_day and
+# its per-model windows): a five-hour window never has a day to go.
+RESET_SOON = (3 * 24 * 3600, WARNING_COLOUR)  # seconds left, under which: yellow
+RESET_NEXT = (24 * 3600, CRITICAL_COLOUR)  # red
 # The clock of the tmux status line, so a time here reads as the time there.
 # A copy of status-right in ~/.tmux.conf, which runs
 # `TZ="Australia/Adelaide" date +"%I:%M%p"`: change them together.
@@ -486,20 +492,37 @@ def clock(when: float) -> str:
     return datetime.datetime.fromtimestamp(when, zone).strftime(CLOCK_FORMAT)
 
 
+def reset_colour(key: str, seconds: float, colour: str) -> str:
+    """`colour`, or the warning colour of a week with that long to go."""
+    if key == "seven_day" or key.startswith("seven_day_"):
+        for threshold, warning in (RESET_SOON, RESET_NEXT):
+            if seconds < threshold:
+                colour = warning
+    return colour
+
+
 def window_part(key: str, window: object, now: float, alone: bool = False) -> str:
-    """One window, e.g. `5h 24% (2h 14m)` in its colour; "" if it has no quota."""
+    """One window, e.g. `5h 24% (2h 14m)`; "" if it has no quota.
+
+    The percentage and the time each in its own colour.
+    """
     if not isinstance(window, dict) or not is_number(window.get("used_percentage")):
         return ""
     used = used_percent(window["used_percentage"])
     text = f"{window_label(key, alone)} {used}%".strip()
+    colour = used_colour(used, QUOTA_COLOUR)
     resets_at = window.get("resets_at")
-    if is_number(resets_at):
-        if resets_at <= now:
-            # The window has reset, so its numbers are the last window's.
-            # Claude Code drops such a window itself; this is for a late run.
-            return ""
-        text += f" ({format_remaining(resets_at - now)})"
-    return tinted(text, used_colour(used, QUOTA_COLOUR))
+    if not is_number(resets_at):
+        return tinted(text, colour)
+    if resets_at <= now:
+        # The window has reset, so its numbers are the last window's.
+        # Claude Code drops such a window itself; this is for a late run.
+        return ""
+    remaining = f"({format_remaining(resets_at - now)})"
+    remaining_colour = reset_colour(key, resets_at - now, QUOTA_COLOUR)
+    if remaining_colour == colour:
+        return tinted(f"{text} {remaining}", colour)
+    return f"{tinted(text, colour)} {tinted(remaining, remaining_colour)}"
 
 
 def context_part(session: object) -> str:
