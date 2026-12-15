@@ -6,7 +6,7 @@
 """Claude Code status line: account, profile, cwd; context, cache, quota used.
 
 Prints e.g. `(me@mith.ro / work) /home/tim/local`, and at the right of the
-row `ctx 46%  cache 12:04PM  5h 24% (2h 14m) 7d 12% (4d 9h)`. The
+row `ctx 46% 183k  cache 12:04PM  5h 24% (2h 14m) 7d 12% (4d 9h)`. The
 working directory comes from the session JSON on stdin
 (workspace.current_dir, then cwd).
 
@@ -45,7 +45,8 @@ claude-profile's other tools.
 The right of the row is all from the session JSON, and each part is left out
 when Claude Code did not send it (most are missing until the session's first
 API response). `ctx` is context_window.used_percentage, how full the context
-window is. `cache` is prompt_cache: the time at which the prompt cache
+window is, and then the tokens in it, in thousands (from
+context_window.current_usage). `cache` is prompt_cache: the time at which the prompt cache
 expires (expires_at) while it is warm, `cold` once it is not. It is a clock
 time and not a countdown because the line is only redrawn when something
 happens, and the cache expires while nothing does. It is written as the clock
@@ -525,14 +526,41 @@ def window_part(key: str, window: object, now: float, alone: bool = False) -> st
     return f"{tinted(text, colour)} {tinted(remaining, remaining_colour)}"
 
 
+# The parts of context_window.current_usage that are in the context: what the
+# last API call read. Claude Code's statusline page works used_percentage out
+# from the same three ("input tokens only": not output_tokens).
+CONTEXT_TOKENS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+
+
+def context_tokens(context: dict) -> int | None:
+    """The tokens in the context window; None before the first API call."""
+    usage = context.get("current_usage")
+    if not isinstance(usage, dict):
+        return None
+    counts = [usage.get(name) for name in CONTEXT_TOKENS]
+    counts = [count for count in counts if is_number(count) and count >= 0]
+    return int(sum(counts)) if counts else None
+
+
 def context_part(session: object) -> str:
-    """How full the context window is, e.g. `ctx 46%`; "" before Claude Code knows."""
+    """How full the context window is, e.g. `ctx 46% 183k`; "" before Claude Code knows.
+
+    The percentage, then the tokens in thousands, each only if it is known.
+    """
     context = session.get("context_window") if isinstance(session, dict) else None
-    used = context.get("used_percentage") if isinstance(context, dict) else None
-    if not is_number(used):
+    if not isinstance(context, dict):
         return ""
-    used = used_percent(used)
-    return tinted(f"ctx {used}%", used_colour(used, CONTEXT_COLOUR))
+    words = ["ctx"]
+    colour = CONTEXT_COLOUR
+    used = context.get("used_percentage")
+    if is_number(used):
+        used = used_percent(used)
+        words.append(f"{used}%")
+        colour = used_colour(used, CONTEXT_COLOUR)
+    tokens = context_tokens(context)
+    if tokens is not None:
+        words.append(f"{int(tokens / 1000 + 0.5)}k")
+    return tinted(" ".join(words), colour) if len(words) > 1 else ""
 
 
 def cache_part(session: object, now: float) -> str:

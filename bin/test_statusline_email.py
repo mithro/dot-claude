@@ -716,8 +716,40 @@ class ContextPartTest(unittest.TestCase):
 
     def test_the_session_claude_code_sent(self):
         # Recorded from Claude Code 2.1.347 on 15 Dec 2026.
-        context = {"context_window_size": 1000000, "used_percentage": 46, "remaining_percentage": 54}
-        self.assertEqual(self.part(context), f"{GREY}ctx 46%{RESET}")
+        context = {
+            "total_input_tokens": 183317,
+            "total_output_tokens": 402,
+            "context_window_size": 1000000,
+            "current_usage": {
+                "input_tokens": 2,
+                "output_tokens": 402,
+                "cache_creation_input_tokens": 1538,
+                "cache_read_input_tokens": 181777,
+            },
+            "used_percentage": 46,
+            "remaining_percentage": 54,
+        }
+        self.assertEqual(self.part(context), f"{GREY}ctx 46% 183k{RESET}")
+
+    def test_tokens_are_thousands_to_the_nearest(self):
+        for tokens, shown in ((0, "0k"), (499, "0k"), (500, "1k"), (1499, "1k"), (183317, "183k"), (999500, "1000k")):
+            with self.subTest(tokens=tokens):
+                context = {"used_percentage": 46, "current_usage": {"input_tokens": tokens}}
+                self.assertEqual(self.part(context), f"{GREY}ctx 46% {shown}{RESET}")
+
+    def test_output_tokens_are_not_in_the_context(self):
+        usage = {"input_tokens": 1000, "output_tokens": 50000, "cache_creation_input_tokens": 2000, "cache_read_input_tokens": 4000}
+        self.assertEqual(self.part({"used_percentage": 46, "current_usage": usage}), f"{GREY}ctx 46% 7k{RESET}")
+
+    def test_tokens_take_the_percentage_s_colour(self):
+        context = {"used_percentage": 92, "current_usage": {"input_tokens": 370000}}
+        self.assertEqual(self.part(context), f"{RED}ctx 92% 370k{RESET}")
+
+    def test_either_alone(self):
+        self.assertEqual(self.part({"current_usage": {"input_tokens": 5000}}), f"{GREY}ctx 5k{RESET}")
+        for usage in (None, {}, [], {"input_tokens": "5000"}, {"input_tokens": True}, {"input_tokens": -5}, {"output_tokens": 5000}):
+            with self.subTest(usage=usage):
+                self.assertEqual(self.part({"used_percentage": 46, "current_usage": usage}), f"{GREY}ctx 46%{RESET}")
 
     def test_colour_warns_as_the_context_fills(self):
         for used, shown, colour in (
