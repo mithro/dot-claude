@@ -51,6 +51,7 @@ browser meanwhile.
 | Command | Use |
 |---|---|
 | `start [NAME] [--fresh\|--profile DIR]` | get a working, granted Chrome (also repairs a hung or suspended one) |
+| `start PURPOSE`, `start --purpose PURPOSE` | this account's own Chrome for that purpose, added when it has none (see "Purpose Chromes belong to one account") |
 | `list [--json]` | every Chrome user-data-dir on the host, with its sign-in and running browser (read only) |
 | `status [NAME]` / `check [NAME]` | what runs, deviceId, `theme:` (see "Theme"), grants / revalidate and re-grant |
 | `screenshot NAME -o shot.png [--window]` | see the nested display, then Read the PNG |
@@ -86,8 +87,44 @@ decide. Subagents use the same deviceId: give it to them.
 A **purpose Chrome** (configured with `purpose`, maybe a `hosts` limit) is
 for that one site or job: use it for that and nothing else, and a general
 account Chrome for everything else. `ERR_PROXY_CONNECTION_FAILED` there
-means the site is outside its hosts. New Chromes are added by the user in
-`~/.config/claude-profile/config.json`, not by you.
+means the site is outside its hosts.
+
+## Purpose Chromes belong to one account
+
+Each Claude account has its own Chrome for a purpose, because a session can
+only drive a Chrome whose extension is signed in to its own account.
+
+```bash
+claude-chrome start discord        # or: claude-chrome start --purpose discord
+```
+
+- **NAME** may be the purpose, the Chrome's own name, or the name of
+  another account's Chrome for that purpose. All three mean this session's
+  account's Chrome, and `start` prints which one that is
+  (`discord: the discord Chrome of ACCOUNT is discord-ACCOUNT`). `check`
+  takes the same names; every other command (`status`, `screenshot`,
+  `click`, `stop` ...) needs the Chrome's own name.
+- **Another account's Chrome** is never used, checked, stopped or changed
+  by this, running or not. Never try to drive it either.
+- **None yet for this account:** `start` adds it to
+  `~/.config/claude-profile/config.json`, with the host limit and home of
+  the other account's, and starts it empty. It says `added NAME to chromes
+  in ...` and ends in NEEDS USER (exit 2): the user signs its Claude
+  extension in to this session's account and logs in to the site. Tell the
+  user that a new, empty Chrome was added and what it is for; then follow
+  "NEEDS USER" below.
+- **A purpose nobody has** is made only when the user asks for one:
+  `claude-chrome start --purpose NAME [--hosts a.com,b.com] [--home URL]`.
+  `--hosts` and `--home` apply only when the Chrome is added, and are
+  refused in a session started with a list of Chromes.
+- Refused (exit 1) with `its directory ... exists already`, or `the name a
+  new one would get ... is another Chrome's`: tell the user; never move,
+  rename or delete a directory or edit config.json to get past it.
+
+Needs `claude-profile` 0.0.post813 or newer: before that, `start` refuses
+another account's purpose Chrome and nothing adds one. Account Chromes,
+and changes to a Chrome that exists, are still the user's to make in
+`~/.config/claude-profile/config.json`, not yours.
 
 ## NEEDS USER (exit 2)
 
@@ -210,8 +247,9 @@ A Chrome the user configured with `"cdp": true` also answers
 - A Python-started Chrome keeps the unfiltered bus until stopped and started
   again by `claude-chrome`.
 - Going back to the Python needs `claude-chrome stop-display` first.
-- `--refresh` and `--purpose` are gone (see above; purpose Chromes are
-  configured). `--cdp`, `--port` and `cdp_eval.py` are gone: see "Page
+- `--refresh` is gone (see above). `--purpose` is back in `claude-chrome
+  start`, for the session's own account (see "Purpose Chromes belong to one
+  account"). `--cdp`, `--port` and `cdp_eval.py` are gone: see "Page
   JavaScript and CDP". A Python `chrome-nested-<slug>-cdp` becomes Chrome
   `<slug>-cdp` with `"cdp": true`; a running one is refused until the user
   has it stopped and started again.

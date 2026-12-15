@@ -38,3 +38,11 @@ design.
   No `--refresh`; purpose Chromes are configured, not created with
   `--purpose`.
 - Going back to 2.x needs `claude-chrome stop-display` first.
+
+## 3.1.0: purpose Chromes per account
+
+- `claude-profile` 0.0.post813 lets each account have its own Chrome for a
+  purpose: `claude-chrome start PURPOSE` (or `--purpose`) means the
+  session's account's, and adds it to config.json when the account has
+  none. The skill says so, and no longer says that every new Chrome is
+  added by the user. Nothing in the hook changed: it works from grants.
