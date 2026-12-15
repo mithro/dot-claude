@@ -543,6 +543,7 @@ NOW = 1_797_293_889
 HOUR = 3600
 DAY = 24 * HOUR
 GREY, WHITE, YELLOW, RED, RESET = "\033[38;5;245m", "\033[37m", "\033[33m", "\033[31m", "\033[0m"
+GREEN, CYAN = "\033[32m", "\033[36m"
 
 
 def limits(**windows) -> dict:
@@ -729,21 +730,44 @@ class ContextPartTest(unittest.TestCase):
             "used_percentage": 46,
             "remaining_percentage": 54,
         }
-        self.assertEqual(self.part(context), f"{GREY}ctx 46% (183k){RESET}")
+        self.assertEqual(self.part(context), f"{GREY}ctx 46% (183k/{RESET}{CYAN}400k{RESET}{GREY}){RESET}")
+
+    def test_limit_that_is_the_whole_window_is_green(self):
+        for tokens, size, count, limit in ((460000, 1000000, "460k/", "1000k"), (92000, 200000, "92k/", "200k")):
+            with self.subTest(size=size):
+                context = {"used_percentage": 46, "context_window_size": size, "current_usage": {"input_tokens": tokens}}
+                self.assertEqual(self.part(context), f"{GREY}ctx 46% ({count}{RESET}{GREEN}{limit}{RESET}{GREY}){RESET}")
+
+    def test_limit_takes_no_colour_from_the_percentage(self):
+        context = {"used_percentage": 92, "context_window_size": 1000000, "current_usage": {"input_tokens": 368000}}
+        self.assertEqual(self.part(context), f"{RED}ctx 92% (368k/{RESET}{CYAN}400k{RESET}{RED}){RESET}")
+
+    def test_limit_without_the_model_s_window_has_no_colour_of_its_own(self):
+        for size in (None, 0, "1000000", True):
+            with self.subTest(size=size):
+                context = {"used_percentage": 46, "context_window_size": size, "current_usage": {"input_tokens": 183638}}
+                self.assertEqual(self.part(context), f"{GREY}ctx 46% (184k/400k){RESET}")
+
+    def test_no_limit_without_a_percentage_to_work_it_from(self):
+        for used in (None, 0, "46"):
+            with self.subTest(used=used):
+                context = {"used_percentage": used, "context_window_size": 1000000, "current_usage": {"input_tokens": 5000}}
+                shown = "ctx 0% (5k)" if used == 0 else "ctx (5k)"
+                self.assertEqual(self.part(context), f"{GREY}{shown}{RESET}")
 
     def test_tokens_are_thousands_to_the_nearest(self):
-        for tokens, shown in ((0, "(0k)"), (499, "(0k)"), (500, "(1k)"), (1499, "(1k)"), (183317, "(183k)"), (999500, "(1000k)")):
+        for tokens, shown in ((499, "(0k/"), (500, "(1k/"), (1499, "(1k/"), (183317, "(183k/"), (999500, "(1000k/")):
             with self.subTest(tokens=tokens):
                 context = {"used_percentage": 46, "current_usage": {"input_tokens": tokens}}
-                self.assertEqual(self.part(context), f"{GREY}ctx 46% {shown}{RESET}")
+                self.assertTrue(self.part(context).startswith(f"{GREY}ctx 46% {shown}"), self.part(context))
 
     def test_output_tokens_are_not_in_the_context(self):
         usage = {"input_tokens": 1000, "output_tokens": 50000, "cache_creation_input_tokens": 2000, "cache_read_input_tokens": 4000}
-        self.assertEqual(self.part({"used_percentage": 46, "current_usage": usage}), f"{GREY}ctx 46% (7k){RESET}")
+        self.assertEqual(self.part({"used_percentage": 46, "current_usage": usage}), f"{GREY}ctx 46% (7k/15k){RESET}")
 
     def test_tokens_take_the_percentage_s_colour(self):
         context = {"used_percentage": 92, "current_usage": {"input_tokens": 370000}}
-        self.assertEqual(self.part(context), f"{RED}ctx 92% (370k){RESET}")
+        self.assertEqual(self.part(context), f"{RED}ctx 92% (370k/400k){RESET}")
 
     def test_either_alone(self):
         self.assertEqual(self.part({"current_usage": {"input_tokens": 5000}}), f"{GREY}ctx (5k){RESET}")
@@ -772,6 +796,42 @@ class ContextPartTest(unittest.TestCase):
                 self.assertEqual(self.part(context), "")
         self.assertEqual(statusline.context_part(None), "")
         self.assertEqual(statusline.context_part({}), "")
+
+
+class LimitInUseTest(unittest.TestCase):
+    def test_limits(self):
+        M = 1_000_000
+        for tokens, used, size, limit in (
+            # Recorded from Claude Code 2.1.347 on 15 Dec 2026: a 400k limit in a 1M window.
+            (96299, 24, M, 400_000),
+            (183317, 46, M, 400_000),
+            (183638, 46, M, 400_000),
+            (178000, 45, M, 400_000),
+            # A nearly empty context leaves a wide range: the roundest nearest tokens / used.
+            (12000, 3, M, 400_000),
+            (4000, 1, M, 400_000),
+            # The whole window.
+            (460000, 46, M, M),
+            (995000, 99, M, M),
+            (M, 100, M, M),
+            (92000, 46, 200_000, 200_000),
+            # Never over the model's window, even with numbers that say so.
+            (150000, 50, 200_000, 200_000),
+            (500000, 10, M, M),
+            # Without the model's window.
+            (183638, 46, None, 400_000),
+            # No multiple of 100k fits: the next roundest.
+            (69000, 46, M, 150_000),
+            (59800, 46, M, 130_000),
+            (58880, 46, M, 128_000),
+        ):
+            with self.subTest(tokens=tokens, used=used, size=size):
+                self.assertEqual(statusline.limit_in_use(tokens, used, size), limit)
+
+    def test_unknown(self):
+        for tokens, used in ((0, 46), (183638, 0), (-5, 46), (183638, -1)):
+            with self.subTest(tokens=tokens, used=used):
+                self.assertIsNone(statusline.limit_in_use(tokens, used, 1_000_000))
 
 
 class CachePartTest(unittest.TestCase):

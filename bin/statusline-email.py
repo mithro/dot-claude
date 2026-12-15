@@ -6,7 +6,7 @@
 """Claude Code status line: account, profile, cwd; context, cache, quota used.
 
 Prints e.g. `(me@mith.ro / work) /home/tim/local`, and at the right of the
-row `ctx 46% (183k)  cache 12:04PM  5h 24% (2h 14m) 7d 12% (4d 9h)`. The
+row `ctx 46% (183k/400k)  cache 12:04PM  5h 24% (2h 14m) 7d 12% (4d 9h)`. The
 working directory comes from the session JSON on stdin
 (workspace.current_dir, then cwd).
 
@@ -46,7 +46,10 @@ The right of the row is all from the session JSON, and each part is left out
 when Claude Code did not send it (most are missing until the session's first
 API response). `ctx` is context_window.used_percentage, how full the context
 window is, and then in brackets the tokens in it, in thousands (from
-context_window.current_usage). `cache` is prompt_cache: the time at which the prompt cache
+context_window.current_usage), over the limit that is a percentage of: green
+when it is the model's whole context window (context_window_size), cyan when
+Claude Code works to less. Claude Code does not send that limit, so it is
+worked back from the other two (limit_in_use). `cache` is prompt_cache: the time at which the prompt cache
 expires (expires_at) while it is warm, `cold` once it is not. It is a clock
 time and not a countdown because the line is only redrawn when something
 happens, and the cache expires while nothing does. It is written as the clock
@@ -411,6 +414,10 @@ QUOTA_COLOUR = "37"
 CONTEXT_COLOUR = "38;5;245"
 WARNING_COLOUR = "33"
 CRITICAL_COLOUR = "31"
+# The context limit in use: green when it is the model's whole context window,
+# cyan when Claude Code keeps the context under less than the model could hold.
+LIMIT_WHOLE_COLOUR = "32"
+LIMIT_LESS_COLOUR = "36"
 USED_HIGH = (75, WARNING_COLOUR)  # percent used, at or over which: yellow
 USED_FULL = (90, CRITICAL_COLOUR)  # red
 # The time until the week resets has its own warning: yellow with under three
@@ -542,10 +549,51 @@ def context_tokens(context: dict) -> int | None:
     return int(sum(counts)) if counts else None
 
 
-def context_part(session: object) -> str:
-    """How full the context window is, e.g. `ctx 46% (183k)`; "" before Claude Code knows.
+def thousands(tokens: float) -> str:
+    return f"{int(tokens / 1000 + 0.5)}k"
 
-    The percentage, then the tokens in thousands, each only if it is known.
+
+# Sizes a limit is taken to be a multiple of, the roundest first.
+LIMIT_STEPS = (100_000, 50_000, 10_000, 5_000, 1_000)
+
+
+def limit_in_use(tokens: int, used: float, size: float | None) -> int | None:
+    """The context limit used_percentage is a percentage of; None if unknown.
+
+    Claude Code sends the model's context window (context_window_size) but not
+    the limit it works to, which can be less (400k of a 1M window). So it is
+    worked back from the tokens and the percentage: `tokens` being `used`
+    percent of it, to the whole percent Claude Code sends. That leaves a range
+    (wide when the context is nearly empty), from which comes the roundest
+    size, and of those the nearest to tokens / used. Never over `size`.
+    """
+    if tokens <= 0 or used <= 0:
+        return None
+    point = tokens * 100 / used
+    # The percentage may have been rounded down (up to a whole percent under
+    # the truth) or to the nearest (up to half a percent over it).
+    low = tokens * 100 / (used + 1)
+    high = tokens * 100 / (used - 0.5) if used > 0.5 else point * 2
+    if size is not None:
+        if low >= size:
+            return int(size)
+        high = min(high, size)
+        point = min(point, size)
+    for step in LIMIT_STEPS:
+        first = math.ceil(low / step) * step
+        if first <= high:
+            last = math.floor(high / step) * step
+            nearest = int(point / step + 0.5) * step
+            return int(min(max(nearest, first), last))
+    return int(point + 0.5)
+
+
+def context_part(session: object) -> str:
+    """How full the context window is, e.g. `ctx 46% (183k/400k)`; "" before Claude Code knows.
+
+    The percentage, then the tokens and the limit in use in thousands, each
+    only if it is known. The limit in its own colour: whether it is the
+    model's whole context window.
     """
     context = session.get("context_window") if isinstance(session, dict) else None
     if not isinstance(context, dict):
@@ -554,13 +602,21 @@ def context_part(session: object) -> str:
     colour = CONTEXT_COLOUR
     used = context.get("used_percentage")
     if is_number(used):
-        used = used_percent(used)
-        words.append(f"{used}%")
-        colour = used_colour(used, CONTEXT_COLOUR)
+        words.append(f"{used_percent(used)}%")
+        colour = used_colour(used_percent(used), CONTEXT_COLOUR)
     tokens = context_tokens(context)
-    if tokens is not None:
-        words.append(f"({int(tokens / 1000 + 0.5)}k)")
-    return tinted(" ".join(words), colour) if len(words) > 1 else ""
+    if tokens is None:
+        return tinted(" ".join(words), colour) if len(words) > 1 else ""
+    words.append(f"({thousands(tokens)}")
+    size = context.get("context_window_size")
+    size = size if is_number(size) and size > 0 else None
+    limit = limit_in_use(tokens, used, size) if is_number(used) else None
+    if limit is None:
+        return tinted(" ".join(words) + ")", colour)
+    if size is None:
+        return tinted(f"{' '.join(words)}/{thousands(limit)})", colour)
+    limit_colour = LIMIT_WHOLE_COLOUR if limit >= size else LIMIT_LESS_COLOUR
+    return tinted(" ".join(words) + "/", colour) + tinted(thousands(limit), limit_colour) + tinted(")", colour)
 
 
 def cache_part(session: object, now: float) -> str:
