@@ -6,7 +6,8 @@
 """Claude Code status line: account, profile, cwd; context, cache, quota used.
 
 Prints e.g. `(me@mith.ro / work) /home/tim/local`, and at the right of the
-row `ctx 46% (183k/400k)  cache 12:04PM  5h 24% (2h 14m) 7d 12% (4d 9h)`. The
+row `ctx 46% (183k/400k)↻  cache 12:04PM↻  5h 24% (2h 14m) 7d 12% (4d 9h)`.
+The
 working directory comes from the session JSON on stdin
 (workspace.current_dir, then cwd).
 
@@ -55,6 +56,12 @@ time and not a countdown because the line is only redrawn when something
 happens, and the cache expires while nothing does. It is written as the clock
 in the tmux status line is (CLOCK_ZONE, CLOCK_FORMAT), whatever the machine's
 own zone, so the two can be compared at a glance.
+
+A `↻` after the context says Claude Code compacts it by itself at that limit
+(the autoCompactEnabled setting), and one after the cache's time that it
+compacts a long conversation left idle (idleCompaction). Claude Code does not
+send its settings, so these two are read from its settings files, in its
+order: managed, the project's local and shared ones, the user's.
 
 The quota is the session JSON's rate_limits: for each window in it
 (five_hour, seven_day, and any other Claude Code sends) the share of the limit
@@ -387,12 +394,18 @@ def cwd_part(cwd: str) -> str:
     return f"\033[01;34m{cwd}\033[00m"
 
 
-def account_part() -> str:
+def read_json_object(path: pathlib.Path) -> dict | None:
+    """The JSON object in `path`; None if it is missing, unreadable or not one."""
     try:
         # ValueError covers malformed JSON and a file that is not UTF-8.
-        config = json.loads(config_file().read_text())
+        data = json.loads(path.read_text())
     except (OSError, ValueError):
-        config = None
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def account_part() -> str:
+    config = read_json_object(config_file())
     account = config.get("oauthAccount") if isinstance(config, dict) else None
     email = account.get("emailAddress") if isinstance(account, dict) else None
     profile = profile_name()
@@ -418,6 +431,11 @@ CRITICAL_COLOUR = "31"
 # cyan when Claude Code keeps the context under less than the model could hold.
 LIMIT_WHOLE_COLOUR = "32"
 LIMIT_LESS_COLOUR = "36"
+# After the context when Claude Code compacts it at that limit by itself, and
+# after the cache's expiry when it compacts a long idle conversation then.
+COMPACT_MARK = "\u21bb"  # ↻ CLOCKWISE OPEN CIRCLE ARROW
+# Claude Code's managed settings on Linux; they win over every other file.
+MANAGED_SETTINGS = pathlib.Path("/etc/claude-code/managed-settings.json")
 USED_HIGH = (75, WARNING_COLOUR)  # percent used, at or over which: yellow
 USED_FULL = (90, CRITICAL_COLOUR)  # red
 # The time until the week resets has its own warning: yellow with under three
@@ -549,6 +567,71 @@ def context_tokens(context: dict) -> int | None:
     return int(sum(counts)) if counts else None
 
 
+def session_project_dir(session: object) -> str:
+    """The directory whose .claude/ holds the project's settings."""
+    workspace = session.get("workspace") if isinstance(session, dict) else None
+    if isinstance(workspace, dict) and isinstance(workspace.get("project_dir"), str) and workspace["project_dir"]:
+        return workspace["project_dir"]
+    return session_cwd(session)
+
+
+def settings_files(session: object) -> list[pathlib.Path]:
+    """Claude Code's settings files, the one that wins first.
+
+    Its settings page: "Managed settings > Command line > Project local >
+    Shared project > User". The command line cannot be seen from here.
+    """
+    project = pathlib.Path(session_project_dir(session)) / ".claude"
+    return [
+        MANAGED_SETTINGS,
+        project / "settings.local.json",
+        project / "settings.json",
+        config_file().with_name("settings.json"),
+    ]
+
+
+def boolean_setting(session: object, name: str, default: bool) -> bool:
+    """A true/false setting as Claude Code would read it, from the files alone."""
+    for path in settings_files(session):
+        settings = read_json_object(path)
+        if settings is not None and isinstance(settings.get(name), bool):
+            return settings[name]
+    return default
+
+
+def env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def auto_compact_on(session: object) -> bool:
+    """Whether Claude Code compacts the context by itself when it fills up.
+
+    The autoCompactEnabled setting, on unless set otherwise: in a settings
+    file, or where /config used to save it, the global config (.claude.json).
+    $DISABLE_AUTO_COMPACT switches it off, as $DISABLE_COMPACT does all
+    compaction. Claude Code does not send this, so it is read as Claude Code
+    reads it, but for what only it knows (a command line flag).
+    """
+    if env_flag("DISABLE_COMPACT") or env_flag("DISABLE_AUTO_COMPACT"):
+        return False
+    legacy = read_json_object(config_file())
+    legacy = legacy.get("autoCompactEnabled") if legacy is not None else None
+    return boolean_setting(session, "autoCompactEnabled", legacy if isinstance(legacy, bool) else True)
+
+
+def idle_compaction_on(session: object) -> bool:
+    """Whether Claude Code compacts a long conversation left idle.
+
+    The idleCompaction setting, on unless set to false. Claude Code's prompt
+    caching page: "If you leave a long conversation idle while it is on the
+    one-hour TTL, Claude Code can compact it. To turn idle compaction off, set
+    `idleCompaction` to `false`".
+    """
+    if env_flag("DISABLE_COMPACT"):
+        return False
+    return boolean_setting(session, "idleCompaction", True)
+
+
 def thousands(tokens: float) -> str:
     return f"{int(tokens / 1000 + 0.5)}k"
 
@@ -588,13 +671,15 @@ def limit_in_use(tokens: int, used: float, size: float | None) -> int | None:
     return int(point + 0.5)
 
 
-def context_part(session: object) -> str:
+def context_part(session: object, compacts: bool = False) -> str:
     """How full the context window is, e.g. `ctx 46% (183k/400k)`; "" before Claude Code knows.
 
     The percentage, then the tokens and the limit in use in thousands, each
     only if it is known. The limit in its own colour: whether it is the
-    model's whole context window.
+    model's whole context window. Then COMPACT_MARK if Claude Code `compacts`
+    the context by itself.
     """
+    mark = COMPACT_MARK if compacts else ""
     context = session.get("context_window") if isinstance(session, dict) else None
     if not isinstance(context, dict):
         return ""
@@ -606,21 +691,26 @@ def context_part(session: object) -> str:
         colour = used_colour(used_percent(used), CONTEXT_COLOUR)
     tokens = context_tokens(context)
     if tokens is None:
-        return tinted(" ".join(words), colour) if len(words) > 1 else ""
+        return tinted(" ".join(words) + mark, colour) if len(words) > 1 else ""
     words.append(f"({thousands(tokens)}")
     size = context.get("context_window_size")
     size = size if is_number(size) and size > 0 else None
     limit = limit_in_use(tokens, used, size) if is_number(used) else None
     if limit is None:
-        return tinted(" ".join(words) + ")", colour)
+        return tinted(" ".join(words) + ")" + mark, colour)
     if size is None:
-        return tinted(f"{' '.join(words)}/{thousands(limit)})", colour)
+        return tinted(f"{' '.join(words)}/{thousands(limit)}){mark}", colour)
     limit_colour = LIMIT_WHOLE_COLOUR if limit >= size else LIMIT_LESS_COLOUR
-    return tinted(" ".join(words) + "/", colour) + tinted(thousands(limit), limit_colour) + tinted(")", colour)
+    return tinted(" ".join(words) + "/", colour) + tinted(thousands(limit), limit_colour) + tinted(")" + mark, colour)
 
 
-def cache_part(session: object, now: float) -> str:
-    """When the prompt cache expires: `cache 12:04PM`, or `cache cold`."""
+def cache_part(session: object, now: float, compacts: bool = False) -> str:
+    """When the prompt cache expires: `cache 12:04PM`, or `cache cold`.
+
+    While it is warm, then COMPACT_MARK if Claude Code `compacts` a long
+    conversation left idle.
+    """
+    mark = COMPACT_MARK if compacts else ""
     cache = session.get("prompt_cache") if isinstance(session, dict) else None
     warm = cache.get("warm") if isinstance(cache, dict) else None
     if not isinstance(warm, bool):
@@ -629,8 +719,8 @@ def cache_part(session: object, now: float) -> str:
     if not warm or (is_number(expires_at) and expires_at <= now):
         return tinted("cache cold", WARNING_COLOUR)
     if not is_number(expires_at):
-        return tinted("cache warm", CONTEXT_COLOUR)
-    return tinted(f"cache {clock(expires_at)}", CONTEXT_COLOUR)
+        return tinted(f"cache warm{mark}", CONTEXT_COLOUR)
+    return tinted(f"cache {clock(expires_at)}{mark}", CONTEXT_COLOUR)
 
 
 def quota_part(session: object, now: float) -> str:
@@ -689,7 +779,11 @@ def layout(left: str, right: str, columns: int | None) -> str:
 def right_part(session: object, now: float) -> str:
     """The context, the cache and the quota, each only if the session has it."""
     parts = []
-    for part in (lambda: context_part(session), lambda: cache_part(session, now), lambda: quota_part(session, now)):
+    for part in (
+        lambda: context_part(session, auto_compact_on(session)),
+        lambda: cache_part(session, now, idle_compaction_on(session)),
+        lambda: quota_part(session, now),
+    ):
         try:
             parts.append(part())
         except Exception:  # A bug in one part costs that part, not the line.

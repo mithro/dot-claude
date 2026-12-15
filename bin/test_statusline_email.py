@@ -891,12 +891,168 @@ class CachePartTest(unittest.TestCase):
         self.assertEqual(statusline.cache_part(None, NOW), "")
 
 
+class CompactMarkTest(unittest.TestCase):
+    """The parts with the mark: Claude Code compacts by itself."""
+
+    def test_context(self):
+        usage = {"input_tokens": 183638}
+        for context, shown in (
+            ({"used_percentage": 46}, f"{GREY}ctx 46%\u21bb{RESET}"),
+            ({"current_usage": usage}, f"{GREY}ctx (184k)\u21bb{RESET}"),
+            ({"used_percentage": 46, "current_usage": usage}, f"{GREY}ctx 46% (184k/400k)\u21bb{RESET}"),
+            (
+                {"used_percentage": 46, "current_usage": usage, "context_window_size": 1000000},
+                f"{GREY}ctx 46% (184k/{RESET}{CYAN}400k{RESET}{GREY})\u21bb{RESET}",
+            ),
+            ({}, ""),
+        ):
+            with self.subTest(context=context):
+                self.assertEqual(statusline.context_part({"context_window": context}, compacts=True), shown)
+
+    def test_cache(self):
+        for cache, shown in (
+            ({"warm": True, "expires_at": NOW + 60}, f"{GREY}cache {statusline.clock(NOW + 60)}\u21bb{RESET}"),
+            ({"warm": True}, f"{GREY}cache warm\u21bb{RESET}"),
+            # Nothing is left to compact before: the cache has expired.
+            ({"warm": False}, f"{YELLOW}cache cold{RESET}"),
+            ({"warm": True, "expires_at": NOW}, f"{YELLOW}cache cold{RESET}"),
+            ({}, ""),
+        ):
+            with self.subTest(cache=cache):
+                self.assertEqual(statusline.cache_part({"prompt_cache": cache}, NOW, compacts=True), shown)
+
+    def test_the_mark_is_one_column(self):
+        self.assertEqual(statusline.COMPACT_MARK, "\u21bb")
+        self.assertEqual(statusline.display_width(statusline.COMPACT_MARK), 1)
+
+
+class CompactionSettingsTest(ProfileTestCase):
+    """autoCompactEnabled and idleCompaction, read as Claude Code reads them."""
+
+    def setUp(self):
+        super().setUp()
+        self.config_dir = self.root / "claude"
+        self.project = self.root / "project"
+        self.managed = self.root / "managed-settings.json"
+        (self.project / ".claude").mkdir(parents=True)
+        self.config_dir.mkdir()
+        os.environ["CLAUDE_CONFIG_DIR"] = str(self.config_dir)
+        for name in ("DISABLE_COMPACT", "DISABLE_AUTO_COMPACT"):
+            os.environ.pop(name, None)
+        patcher = mock.patch.object(statusline, "MANAGED_SETTINGS", self.managed)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.session = {"workspace": {"project_dir": str(self.project), "current_dir": str(self.project / "sub")}}
+        self.files = {
+            "managed": self.managed,
+            "local": self.project / ".claude" / "settings.local.json",
+            "project": self.project / ".claude" / "settings.json",
+            "user": self.config_dir / "settings.json",
+        }
+
+    def write(self, where: str, value: object) -> None:
+        self.files[where].write_text(value if isinstance(value, str) else json.dumps(value))
+
+    def both(self):
+        return statusline.auto_compact_on(self.session), statusline.idle_compaction_on(self.session)
+
+    def test_managed_settings_are_claude_code_s(self):
+        self.assertEqual(load_statusline().MANAGED_SETTINGS, pathlib.Path("/etc/claude-code/managed-settings.json"))
+
+    def test_on_unless_set(self):
+        self.assertEqual(self.both(), (True, True))
+        self.write("user", {"model": "fable"})
+        self.assertEqual(self.both(), (True, True))
+
+    def test_each_file_can_switch_them_off(self):
+        for where in self.files:
+            with self.subTest(where=where):
+                self.write(where, {"autoCompactEnabled": False, "idleCompaction": False})
+                self.assertEqual(self.both(), (False, False))
+                self.files[where].unlink()
+
+    def test_each_is_its_own_setting(self):
+        self.write("user", {"autoCompactEnabled": False})
+        self.assertEqual(self.both(), (False, True))
+        self.write("user", {"idleCompaction": False})
+        self.assertEqual(self.both(), (True, False))
+
+    def test_the_file_that_wins(self):
+        order = ["managed", "local", "project", "user"]
+        for index, winner in enumerate(order):
+            with self.subTest(winner=winner):
+                for where in order[index + 1 :]:
+                    self.write(where, {"autoCompactEnabled": True, "idleCompaction": True})
+                self.write(winner, {"autoCompactEnabled": False, "idleCompaction": False})
+                self.assertEqual(self.both(), (False, False))
+                for path in self.files.values():
+                    path.unlink(missing_ok=True)
+
+    def test_file_without_the_setting_does_not_decide(self):
+        self.write("managed", {"env": {}})
+        self.write("local", "not json")
+        self.write("project", ["autoCompactEnabled"])
+        self.write("user", {"autoCompactEnabled": False, "idleCompaction": "false"})
+        self.assertEqual(self.both(), (False, True))
+
+    def test_project_is_the_session_s_project_dir_then_its_cwd(self):
+        self.write("project", {"autoCompactEnabled": False})
+        self.assertFalse(statusline.auto_compact_on(self.session))
+        self.assertFalse(statusline.auto_compact_on({"cwd": str(self.project)}))
+        self.assertTrue(statusline.auto_compact_on({"cwd": str(self.project / "sub")}))
+
+    def test_global_config_is_where_config_used_to_save_it(self):
+        (self.config_dir / ".claude.json").write_text(json.dumps({"autoCompactEnabled": False, "idleCompaction": False}))
+        self.assertEqual(self.both(), (False, True))
+        self.write("user", {"autoCompactEnabled": True})
+        self.assertEqual(self.both(), (True, True))
+
+    def test_environment_switches_them_off(self):
+        for name, value, expected in (
+            ("DISABLE_AUTO_COMPACT", "1", (False, True)),
+            ("DISABLE_AUTO_COMPACT", "true", (False, True)),
+            ("DISABLE_AUTO_COMPACT", "0", (True, True)),
+            ("DISABLE_AUTO_COMPACT", "", (True, True)),
+            ("DISABLE_COMPACT", "1", (False, False)),
+        ):
+            with self.subTest(name=name, value=value), mock.patch.dict(os.environ, {name: value}):
+                self.assertEqual(self.both(), expected)
+
+
 class RightPartTest(unittest.TestCase):
     SESSION = {
         "context_window": {"used_percentage": 46},
         "prompt_cache": {"warm": False},
         **limits(seven_day={"used_percentage": 12, "resets_at": NOW + 4 * DAY}),
     }
+
+    def setUp(self):
+        # Not this machine's settings: no compaction, so no marks.
+        for name in ("auto_compact_on", "idle_compaction_on"):
+            patcher = mock.patch.object(statusline, name, return_value=False)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_marks_follow_the_settings(self):
+        session = {"context_window": {"used_percentage": 46}, "prompt_cache": {"warm": True}}
+        for auto, idle, shown in (
+            (True, True, f"{GREY}ctx 46%\u21bb{RESET}  {GREY}cache warm\u21bb{RESET}"),
+            (True, False, f"{GREY}ctx 46%\u21bb{RESET}  {GREY}cache warm{RESET}"),
+            (False, True, f"{GREY}ctx 46%{RESET}  {GREY}cache warm\u21bb{RESET}"),
+            (False, False, f"{GREY}ctx 46%{RESET}  {GREY}cache warm{RESET}"),
+        ):
+            with self.subTest(auto=auto, idle=idle):
+                statusline.auto_compact_on.return_value = auto
+                statusline.idle_compaction_on.return_value = idle
+                self.assertEqual(statusline.right_part(session, NOW), shown)
+
+    def test_a_bug_in_reading_a_setting_costs_only_its_part(self):
+        statusline.auto_compact_on.side_effect = RuntimeError("boom")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            right = statusline.right_part(self.SESSION, NOW)
+        self.assertEqual(right, f"{YELLOW}cache cold{RESET}  {WHITE}12% (4d 0h){RESET}")
+        self.assertIn("RuntimeError: boom", err.getvalue())
 
     def test_context_then_cache_then_quota(self):
         self.assertEqual(
