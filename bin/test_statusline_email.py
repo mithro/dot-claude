@@ -161,6 +161,13 @@ class ProfileTestCase(unittest.TestCase):
         # Run inside tmux, main() must not find the developer's window to name.
         os.environ.pop("TMUX", None)
         os.environ.pop("TMUX_PANE", None)
+        # Nor read this machine's managed settings, or be told not to compact.
+        self.managed = self.root / "managed-settings.json"
+        patcher = mock.patch.object(statusline, "MANAGED_SETTINGS", self.managed)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in ("DISABLE_COMPACT", "DISABLE_AUTO_COMPACT"):
+            os.environ.pop(name, None)
 
     def fake_profile(self, body: str = "", exit_code: int = 0, output=PROFILE_LIST):
         """Install a claude-profile that logs each call and prints self.output."""
@@ -756,7 +763,7 @@ class ContextPartTest(unittest.TestCase):
                 self.assertEqual(self.part(context), f"{GREY}{shown}{RESET}")
 
     def test_tokens_are_thousands_to_the_nearest(self):
-        for tokens, shown in ((499, "(0k/"), (500, "(1k/"), (1499, "(1k/"), (183317, "(183k/"), (999500, "(1000k/")):
+        for tokens, shown in ((499, "(0k)"), (500, "(1k)"), (1499, "(1k/"), (183317, "(183k/"), (999500, "(1000k/")):
             with self.subTest(tokens=tokens):
                 context = {"used_percentage": 46, "current_usage": {"input_tokens": tokens}}
                 self.assertTrue(self.part(context).startswith(f"{GREY}ctx 46% {shown}"), self.part(context))
@@ -768,6 +775,28 @@ class ContextPartTest(unittest.TestCase):
     def test_tokens_take_the_percentage_s_colour(self):
         context = {"used_percentage": 92, "current_usage": {"input_tokens": 370000}}
         self.assertEqual(self.part(context), f"{RED}ctx 92% (370k/400k){RESET}")
+
+    def test_all_zeros_is_no_count(self):
+        # The statusline page: current_usage is "null or all zeros" after /compact.
+        usage = {"input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
+        self.assertEqual(self.part({"used_percentage": 12, "current_usage": usage}), f"{GREY}ctx 12%{RESET}")
+        self.assertEqual(self.part({"current_usage": usage}), "")
+
+    def test_no_limit_from_a_nearly_empty_context(self):
+        for used, tokens, shown in ((1, 5134, "ctx 1% (5k)"), (9, 36000, "ctx 9% (36k)"), (9.9, 39600, "ctx 10% (40k)")):
+            with self.subTest(used=used):
+                context = {"used_percentage": used, "context_window_size": 1000000, "current_usage": {"input_tokens": tokens}}
+                self.assertEqual(self.part(context), f"{GREY}{shown}{RESET}")
+        context = {"used_percentage": 10, "context_window_size": 1000000, "current_usage": {"input_tokens": 40000}}
+        self.assertEqual(self.part(context), f"{GREY}ctx 10% (40k/{RESET}{CYAN}400k{RESET}{GREY}){RESET}")
+
+    def test_numbers_too_large_to_mean_anything_are_not_shown(self):
+        for value in (1e300, 10**400, float("inf")):
+            with self.subTest(value=value):
+                self.assertEqual(self.part({"used_percentage": 46, "current_usage": {"input_tokens": value}}), f"{GREY}ctx 46%{RESET}")
+                self.assertEqual(self.part({"used_percentage": value}), "")
+                context = {"used_percentage": 46, "context_window_size": value, "current_usage": {"input_tokens": 183638}}
+                self.assertEqual(self.part(context), f"{GREY}ctx 46% (184k/400k){RESET}")
 
     def test_either_alone(self):
         self.assertEqual(self.part({"current_usage": {"input_tokens": 5000}}), f"{GREY}ctx (5k){RESET}")
@@ -807,9 +836,7 @@ class LimitInUseTest(unittest.TestCase):
             (183317, 46, M, 400_000),
             (183638, 46, M, 400_000),
             (178000, 45, M, 400_000),
-            # A nearly empty context leaves a wide range: the roundest nearest tokens / used.
-            (12000, 3, M, 400_000),
-            (4000, 1, M, 400_000),
+            (40000, 10, M, 400_000),
             # The whole window.
             (460000, 46, M, M),
             (995000, 99, M, M),
@@ -829,9 +856,28 @@ class LimitInUseTest(unittest.TestCase):
                 self.assertEqual(statusline.limit_in_use(tokens, used, size), limit)
 
     def test_unknown(self):
-        for tokens, used in ((0, 46), (183638, 0), (-5, 46), (183638, -1)):
+        for tokens, used in ((0, 46), (183638, 0), (-5, 46), (183638, -1), (999, 46)):
             with self.subTest(tokens=tokens, used=used):
                 self.assertIsNone(statusline.limit_in_use(tokens, used, 1_000_000))
+
+    def test_unknown_while_the_context_is_nearly_empty(self):
+        # A whole percent of little allows many limits: 5134 tokens at 1% of a
+        # 1M window was worked out as 500k.
+        self.assertEqual(statusline.LIMIT_MIN_USED, 10)
+        for tokens, used in ((5134, 1), (4000, 1), (12000, 3), (36000, 9), (39600, 9.9)):
+            with self.subTest(tokens=tokens, used=used):
+                self.assertIsNone(statusline.limit_in_use(tokens, used, 1_000_000))
+
+    def test_never_absurd(self):
+        # Every limit and fill, the percentage rounded down or to the nearest.
+        for limit, size in ((200_000, 200_000), (200_000, 1_000_000), (400_000, 1_000_000), (1_000_000, 1_000_000)):
+            for tokens in range(1000, limit + 1, 997):
+                for used in (tokens * 100 // limit, int(tokens * 100 / limit + 0.5)):
+                    estimate = statusline.limit_in_use(tokens, used, size)
+                    if used < statusline.LIMIT_MIN_USED:
+                        self.assertIsNone(estimate, (limit, tokens, used))
+                    else:
+                        self.assertEqual(estimate, limit, (limit, size, tokens, used))
 
 
 class CachePartTest(unittest.TestCase):
@@ -933,15 +979,9 @@ class CompactionSettingsTest(ProfileTestCase):
         super().setUp()
         self.config_dir = self.root / "claude"
         self.project = self.root / "project"
-        self.managed = self.root / "managed-settings.json"
         (self.project / ".claude").mkdir(parents=True)
         self.config_dir.mkdir()
         os.environ["CLAUDE_CONFIG_DIR"] = str(self.config_dir)
-        for name in ("DISABLE_COMPACT", "DISABLE_AUTO_COMPACT"):
-            os.environ.pop(name, None)
-        patcher = mock.patch.object(statusline, "MANAGED_SETTINGS", self.managed)
-        patcher.start()
-        self.addCleanup(patcher.stop)
         self.session = {"workspace": {"project_dir": str(self.project), "current_dir": str(self.project / "sub")}}
         self.files = {
             "managed": self.managed,
@@ -1007,6 +1047,71 @@ class CompactionSettingsTest(ProfileTestCase):
         self.write("user", {"autoCompactEnabled": True})
         self.assertEqual(self.both(), (True, True))
 
+    def test_user_settings_without_a_config_dir_are_in_dot_claude(self):
+        # Not beside ~/.claude.json, which is in the home directory itself.
+        del os.environ["CLAUDE_CONFIG_DIR"]
+        self.assertEqual(statusline.user_settings_file(), self.home / ".claude" / "settings.json")
+        (self.home / "settings.json").write_text(json.dumps({"autoCompactEnabled": False, "idleCompaction": False}))
+        self.assertEqual(self.both(), (True, True))
+        (self.home / ".claude").mkdir()
+        (self.home / ".claude" / "settings.json").write_text(json.dumps({"autoCompactEnabled": False, "idleCompaction": False}))
+        self.assertEqual(self.both(), (False, False))
+
+    def test_global_config_without_a_config_dir_is_in_home(self):
+        del os.environ["CLAUDE_CONFIG_DIR"]
+        (self.home / ".claude.json").write_text(json.dumps({"autoCompactEnabled": False}))
+        self.assertEqual(self.both(), (False, True))
+
+    def test_session_without_a_directory_has_no_project_settings(self):
+        for session in ({"cwd": 5}, {"cwd": ["x"]}, {"workspace": {"project_dir": 5, "current_dir": None}}):
+            with self.subTest(session=session), mock.patch.object(statusline.os, "getcwd", side_effect=OSError):
+                self.assertEqual(statusline.settings_files(session), [self.managed, self.config_dir / "settings.json"])
+                self.assertTrue(statusline.auto_compact_on(session))
+
+    def test_file_that_is_not_a_small_regular_file_is_not_read(self):
+        project = self.files["project"]
+        off = json.dumps({"autoCompactEnabled": False})
+
+        def fifo():
+            os.mkfifo(project)
+
+        def endless():
+            project.symlink_to("/dev/zero")
+
+        def directory():
+            project.mkdir()
+
+        def huge():
+            project.write_text(off + " " * statusline.SETTINGS_MAX_BYTES)
+
+        def deep():
+            project.write_text("[" * 200_000 + "]" * 200_000)
+
+        def not_utf8():
+            project.write_bytes(b"\xff\xfe" + off.encode())
+
+        for make in (fifo, endless, directory, huge, deep, not_utf8):
+            with self.subTest(file=make.__name__):
+                make()
+                started = time.monotonic()
+                self.assertTrue(statusline.auto_compact_on(self.session))
+                self.assertLess(time.monotonic() - started, 1.0)
+                if project.is_dir() and not project.is_symlink():
+                    project.rmdir()
+                else:
+                    project.unlink()
+
+    def test_symlink_to_a_settings_file_is_followed(self):
+        target = self.root / "shared-settings.json"
+        target.write_text(json.dumps({"autoCompactEnabled": False}))
+        self.files["project"].symlink_to(target)
+        self.assertFalse(statusline.auto_compact_on(self.session))
+
+    def test_file_at_the_size_limit_is_read(self):
+        body = json.dumps({"autoCompactEnabled": False})
+        self.write("project", body + " " * (statusline.SETTINGS_MAX_BYTES - len(body)))
+        self.assertFalse(statusline.auto_compact_on(self.session))
+
     def test_environment_switches_them_off(self):
         for name, value, expected in (
             ("DISABLE_AUTO_COMPACT", "1", (False, True)),
@@ -1032,6 +1137,14 @@ class RightPartTest(unittest.TestCase):
             patcher = mock.patch.object(statusline, name, return_value=False)
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def test_settings_are_not_read_for_a_part_that_is_not_there(self):
+        statusline.auto_compact_on.side_effect = AssertionError("read for nothing")
+        statusline.idle_compaction_on.side_effect = AssertionError("read for nothing")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            right = statusline.right_part(limits(seven_day={"used_percentage": 12, "resets_at": NOW + 4 * DAY}), NOW)
+        self.assertEqual((right, err.getvalue()), (f"{WHITE}12% (4d 0h){RESET}", ""))
 
     def test_marks_follow_the_settings(self):
         session = {"context_window": {"used_percentage": 46}, "prompt_cache": {"warm": True}}
@@ -1070,6 +1183,36 @@ class RightPartTest(unittest.TestCase):
             right = statusline.right_part(self.SESSION, NOW)
         self.assertEqual(right, f"{GREY}ctx 46%{RESET}  {WHITE}12% (4d 0h){RESET}")
         self.assertIn("RuntimeError: boom", err.getvalue())
+
+
+class HostileInputTest(unittest.TestCase):
+    def test_session_that_cannot_be_parsed_is_no_session(self):
+        for text in ("", "not json", "9" * 5000, "[" * 200_000 + "]" * 200_000):
+            with self.subTest(text=text[:20]):
+                self.assertIsNone(statusline.parse_session(text))
+
+    def test_directory_name_cannot_carry_control_characters(self):
+        self.assertEqual(statusline.cwd_part("/a/\033[31mred\n\r\033]0;t\x07/b"), "\033[01;34m/a/[31mred]0;t/b\033[00m")
+        self.assertEqual(statusline.cwd_part("/home/tim/local"), "\033[01;34m/home/tim/local\033[00m")
+        self.assertEqual(statusline.cwd_part("/日本/é"), "\033[01;34m/日本/é\033[00m")
+        self.assertEqual(statusline.cwd_part(5), "\033[01;34m5\033[00m")
+
+    def test_is_number(self):
+        for value in (0, 1, -1, 0.5, 1e15, 1_797_300_832_000):
+            with self.subTest(value=value):
+                self.assertTrue(statusline.is_number(value))
+        for value in (True, False, None, "1", [1], float("nan"), float("inf"), -float("inf"), 1e16, 1e300, 10**400, -(10**400)):
+            with self.subTest(value=value):
+                self.assertFalse(statusline.is_number(value))
+
+    def test_times_that_are_not_times_cost_only_their_part(self):
+        for expires_at in (1_797_300_832_000, 1e15, -1e15):
+            with self.subTest(expires_at=expires_at):
+                session = {"prompt_cache": {"warm": True, "expires_at": expires_at}, **limits(seven_day={"used_percentage": 12})}
+                err = io.StringIO()
+                with mock.patch.object(statusline, "idle_compaction_on", return_value=False), contextlib.redirect_stderr(err):
+                    right = statusline.right_part(session, NOW)
+                self.assertTrue(right.endswith(f"{WHITE}12%{RESET}"), right)
 
 
 class DisplayWidthTest(unittest.TestCase):
@@ -1113,7 +1256,19 @@ class LayoutTest(unittest.TestCase):
 
 class TerminalColumnsTest(unittest.TestCase):
     def test_columns(self):
-        for value, columns in (("192", 192), (" 80 ", 80), ("", None), ("wide", None), ("0", None), ("-3", None)):
+        for value, columns in (
+            ("192", 192),
+            (" 80 ", 80),
+            ("", None),
+            ("wide", None),
+            ("0", None),
+            ("-3", None),
+            ("2000", 2000),
+            # No terminal is this wide: padding out to it would take the line down.
+            ("2001", None),
+            ("99999999999999", None),
+            ("9" * 5000, None),
+        ):
             with self.subTest(value=value), mock.patch.dict(os.environ, {"COLUMNS": value}):
                 self.assertEqual(statusline.terminal_columns(), columns)
 
