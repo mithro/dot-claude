@@ -106,9 +106,9 @@ UNKNOWN = "???"
 
 # xterm-256 colour numbers.
 PINNED_COLOURS = {
-    "me@mith.ro": 42,  # green
-    "claude@wafer.space": 39,  # blue
-    "claude@mith.ro": 208,  # orange
+    "me@mith.ro": 208,  # orange
+    "claude@wafer.space": 33,  # blue
+    "claude@mith.ro": 70,  # green
 }
 # claude-profile's reserved colour: the colour of every account without a
 # configured one, whatever its email (grey, #767676, on light and dark alike).
