@@ -661,6 +661,102 @@ class QuotaPartTest(unittest.TestCase):
                 self.assertEqual(self.part(session), "")
 
 
+class ContextPartTest(unittest.TestCase):
+    def part(self, context: object) -> str:
+        return statusline.context_part({"context_window": context})
+
+    def test_the_session_claude_code_sent(self):
+        # Recorded from Claude Code 2.1.347 on 15 Dec 2026.
+        context = {"context_window_size": 1000000, "used_percentage": 46, "remaining_percentage": 54}
+        self.assertEqual(self.part(context), f"{GREY}ctx 46%{RESET}")
+
+    def test_colour_warns_as_the_context_fills(self):
+        for used, shown, colour in (
+            (0, 0, GREY),
+            (74.9, 74, GREY),
+            (75, 75, YELLOW),
+            (89.9, 89, YELLOW),
+            (90, 90, RED),
+            (100, 100, RED),
+            (130, 100, RED),
+            (-5, 0, GREY),
+        ):
+            with self.subTest(used=used):
+                self.assertEqual(self.part({"used_percentage": used}), f"{colour}ctx {shown}%{RESET}")
+
+    def test_nothing_to_show(self):
+        # used_percentage is null until the session's first API response.
+        for context in (None, [], {}, {"used_percentage": None}, {"used_percentage": "46"}, {"used_percentage": True}):
+            with self.subTest(context=context):
+                self.assertEqual(self.part(context), "")
+        self.assertEqual(statusline.context_part(None), "")
+        self.assertEqual(statusline.context_part({}), "")
+
+
+class CachePartTest(unittest.TestCase):
+    def setUp(self):
+        # The expiry is shown as local time: pin the zone (UTC+10:30, no DST rule).
+        patcher = mock.patch.dict(os.environ, {"TZ": "TEST-10:30"})
+        patcher.start()
+        time.tzset()
+        self.addCleanup(time.tzset)
+        self.addCleanup(patcher.stop)
+
+    def part(self, cache: object) -> str:
+        return statusline.cache_part({"prompt_cache": cache}, NOW)
+
+    def test_the_session_claude_code_sent(self):
+        # Recorded from Claude Code 2.1.347 on 15 Dec 2026; 1797298453 is 01:34:13 UTC.
+        cache = {"warm": True, "caching_observed": True, "ttl": "1h", "expires_at": 1_797_298_453, "requests": 50}
+        self.assertEqual(self.part(cache), f"{GREY}cache 12:04{RESET}")
+
+    def test_cold(self):
+        for cache in (
+            {"warm": False},
+            {"warm": False, "expires_at": NOW + 60},
+            {"warm": True, "expires_at": NOW},
+            {"warm": True, "expires_at": NOW - 60},
+        ):
+            with self.subTest(cache=cache):
+                self.assertEqual(self.part(cache), f"{YELLOW}cache cold{RESET}")
+
+    def test_warm_without_an_expiry(self):
+        for cache in ({"warm": True}, {"warm": True, "expires_at": None}, {"warm": True, "expires_at": "soon"}):
+            with self.subTest(cache=cache):
+                self.assertEqual(self.part(cache), f"{GREY}cache warm{RESET}")
+
+    def test_nothing_to_show(self):
+        for cache in (None, [], {}, {"expires_at": NOW + 60}, {"warm": "yes"}, {"warm": 1}):
+            with self.subTest(cache=cache):
+                self.assertEqual(self.part(cache), "")
+        self.assertEqual(statusline.cache_part(None, NOW), "")
+
+
+class RightPartTest(unittest.TestCase):
+    SESSION = {
+        "context_window": {"used_percentage": 46},
+        "prompt_cache": {"warm": False},
+        **limits(seven_day={"used_percentage": 12, "resets_at": NOW + DAY}),
+    }
+
+    def test_context_then_cache_then_quota(self):
+        self.assertEqual(
+            statusline.right_part(self.SESSION, NOW),
+            f"{GREY}ctx 46%{RESET}  {YELLOW}cache cold{RESET}  {GREY}7d 88% left (1d 0h){RESET}",
+        )
+
+    def test_missing_parts_leave_no_gap(self):
+        self.assertEqual(statusline.right_part({"context_window": {"used_percentage": 46}}, NOW), f"{GREY}ctx 46%{RESET}")
+        self.assertEqual(statusline.right_part({}, NOW), "")
+
+    def test_a_bug_in_one_part_costs_only_that_part(self):
+        err = io.StringIO()
+        with mock.patch.object(statusline, "cache_part", side_effect=RuntimeError("boom")), contextlib.redirect_stderr(err):
+            right = statusline.right_part(self.SESSION, NOW)
+        self.assertEqual(right, f"{GREY}ctx 46%{RESET}  {GREY}7d 88% left (1d 0h){RESET}")
+        self.assertIn("RuntimeError: boom", err.getvalue())
+
+
 class DisplayWidthTest(unittest.TestCase):
     def test_widths(self):
         for text, width in (

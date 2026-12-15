@@ -3,11 +3,12 @@
 # requires-python = ">=3.10"
 # dependencies = []
 # ///
-"""Claude Code status line: the account, the profile, the cwd, the quota left.
+"""Claude Code status line: account, profile, cwd; context, cache, quota left.
 
 Prints e.g. `(me@mith.ro / work) /home/tim/local`, and at the right of the
-row `5h 76% left (2h 14m) 7d 88% left (4d 9h)`. The working directory comes
-from the session JSON on stdin (workspace.current_dir, then cwd).
+row `ctx 46%  cache 12:04  5h 76% left (2h 14m) 7d 88% left (4d 9h)`. The
+working directory comes from the session JSON on stdin
+(workspace.current_dir, then cwd).
 
 The profile is claude-profile's name for the config directory the session
 runs in: $CLAUDE_PROFILE, which claude-profile sets in a session it starts,
@@ -41,6 +42,14 @@ account may use, so a new account can never pass for a known one, and two
 accounts without a colour look alike ("not set up yet") here as in
 claude-profile's other tools.
 
+The right of the row is all from the session JSON, and each part is left out
+when Claude Code did not send it (most are missing until the session's first
+API response). `ctx` is context_window.used_percentage, how full the context
+window is. `cache` is prompt_cache: the local time at which the prompt cache
+expires (expires_at) while it is warm, `cold` once it is not. It is a clock
+time and not a countdown because the line is only redrawn when something
+happens, and the cache expires while nothing does.
+
 The quota is the session JSON's rate_limits: for each window in it
 (five_hour, seven_day, and any other Claude Code sends) the share of the limit
 still unused, and in brackets the time until the window resets. Claude Code
@@ -49,7 +58,7 @@ spend limit), only after the session's first API response, and only the
 windows that apply, so the quota can be missing or partial; nothing is shown
 for what is not there. The numbers are as old as the session's last API
 response: use in another session shows up here with this one's next reply.
-Claude Code has no right-aligned field, so the quota is pushed to the right
+Claude Code has no right-aligned field, so these are pushed to the right
 with spaces, up to RIGHT_MARGIN columns short of $COLUMNS (which Claude Code
 sets to the terminal's width).
 
@@ -386,15 +395,26 @@ def account_part() -> str:
 # Windows shown first, in this order, under these names; any other window
 # follows by name, under its key (seven_day_opus is `7d opus`).
 WINDOW_LABELS = {"five_hour": "5h", "seven_day": "7d", "spend_limit": "spend"}
-# xterm colours of a window: grey, then yellow and red as the quota runs out.
+# xterm colours of the right of the row: grey, then yellow and red as a
+# warning. The levels are those of Claude Code's own usage meter (75% and 90%
+# used), for the context window as for a rate limit window.
 QUOTA_COLOUR = "38;5;245"
-QUOTA_LOW = (25, "33")  # percent left, at or under which: yellow
-QUOTA_OUT = (10, "31")  # red
+WARNING_COLOUR = "33"
+CRITICAL_COLOUR = "31"
+QUOTA_LOW = (25, WARNING_COLOUR)  # percent left, at or under which: yellow
+QUOTA_OUT = (10, CRITICAL_COLOUR)  # red
+CONTEXT_HIGH = (75, WARNING_COLOUR)  # percent used, at or over which: yellow
+CONTEXT_FULL = (90, CRITICAL_COLOUR)  # red
 # Columns kept free at the end of the row. Claude Code's statusline page: "make
 # it at least four columns narrower than the terminal", or it is cut short.
 RIGHT_MARGIN = 4
-# Between the directory and a quota that cannot be pushed to the right.
+# Between the parts at the right, and between the directory and them when
+# they cannot be pushed to the right.
 GAP = "  "
+
+
+def tinted(text: str, colour: str) -> str:
+    return f"\033[{colour}m{text}\033[0m"
 
 
 def format_remaining(seconds: float) -> str:
@@ -443,7 +463,35 @@ def window_part(key: str, window: object, now: float) -> str:
     for threshold, warning in (QUOTA_LOW, QUOTA_OUT):
         if left <= threshold:
             colour = warning
-    return f"\033[{colour}m{text}\033[0m"
+    return tinted(text, colour)
+
+
+def context_part(session: object) -> str:
+    """How full the context window is, e.g. `ctx 46%`; "" before Claude Code knows."""
+    context = session.get("context_window") if isinstance(session, dict) else None
+    used = context.get("used_percentage") if isinstance(context, dict) else None
+    if not is_number(used):
+        return ""
+    used = int(min(100.0, max(0.0, used)))
+    colour = QUOTA_COLOUR
+    for threshold, warning in (CONTEXT_HIGH, CONTEXT_FULL):
+        if used >= threshold:
+            colour = warning
+    return tinted(f"ctx {used}%", colour)
+
+
+def cache_part(session: object, now: float) -> str:
+    """When the prompt cache expires, as local time: `cache 12:04`, or `cache cold`."""
+    cache = session.get("prompt_cache") if isinstance(session, dict) else None
+    warm = cache.get("warm") if isinstance(cache, dict) else None
+    if not isinstance(warm, bool):
+        return ""
+    expires_at = cache.get("expires_at")
+    if not warm or (is_number(expires_at) and expires_at <= now):
+        return tinted("cache cold", WARNING_COLOUR)
+    if not is_number(expires_at):
+        return tinted("cache warm", QUOTA_COLOUR)
+    return tinted(time.strftime("cache %H:%M", time.localtime(expires_at)), QUOTA_COLOUR)
 
 
 def quota_part(session: object, now: float) -> str:
@@ -499,14 +547,20 @@ def layout(left: str, right: str, columns: int | None) -> str:
     return left + " " * max(padding, len(GAP)) + right
 
 
+def right_part(session: object, now: float) -> str:
+    """The context, the cache and the quota, each only if the session has it."""
+    parts = []
+    for part in (lambda: context_part(session), lambda: cache_part(session, now), lambda: quota_part(session, now)):
+        try:
+            parts.append(part())
+        except Exception:  # A bug in one part costs that part, not the line.
+            traceback.print_exc()
+    return GAP.join(part for part in parts if part)
+
+
 def status_line(session: object) -> str:
     left = f"{account_part()} {cwd_part(session_cwd(session))}"
-    try:
-        right = quota_part(session, time.time())
-    except Exception:  # A bug in the quota costs the quota, not the line.
-        traceback.print_exc()
-        right = ""
-    return layout(left, right, terminal_columns())
+    return layout(left, right_part(session, time.time()), terminal_columns())
 
 
 def name_window(session: object) -> None:
