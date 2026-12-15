@@ -36,7 +36,7 @@ design.
 - No `--cdp`/`--port` and no TCP DevTools port: CDP is opt-in per Chrome
   (`"cdp": true`) and used through `claude-chrome cdp NAME tabs|eval`.
   No `--refresh`; purpose Chromes are configured, not created with
-  `--purpose`.
+  `--purpose` (until 3.1.0, below).
 - Going back to 2.x needs `claude-chrome stop-display` first.
 
 ## 3.1.0: purpose Chromes per account
