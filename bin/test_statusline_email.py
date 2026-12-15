@@ -897,12 +897,12 @@ class CompactMarkTest(unittest.TestCase):
     def test_context(self):
         usage = {"input_tokens": 183638}
         for context, shown in (
-            ({"used_percentage": 46}, f"{GREY}ctx 46%\u21bb{RESET}"),
-            ({"current_usage": usage}, f"{GREY}ctx (184k)\u21bb{RESET}"),
-            ({"used_percentage": 46, "current_usage": usage}, f"{GREY}ctx 46% (184k/400k)\u21bb{RESET}"),
+            ({"used_percentage": 46}, f"{GREY}ctx\u21bb 46%{RESET}"),
+            ({"current_usage": usage}, f"{GREY}ctx\u21bb (184k){RESET}"),
+            ({"used_percentage": 46, "current_usage": usage}, f"{GREY}ctx\u21bb 46% (184k/400k){RESET}"),
             (
                 {"used_percentage": 46, "current_usage": usage, "context_window_size": 1000000},
-                f"{GREY}ctx 46% (184k/{RESET}{CYAN}400k{RESET}{GREY})\u21bb{RESET}",
+                f"{GREY}ctx\u21bb 46% (184k/{RESET}{CYAN}400k{RESET}{GREY}){RESET}",
             ),
             ({}, ""),
         ):
@@ -911,8 +911,8 @@ class CompactMarkTest(unittest.TestCase):
 
     def test_cache(self):
         for cache, shown in (
-            ({"warm": True, "expires_at": NOW + 60}, f"{GREY}cache {statusline.clock(NOW + 60)}\u21bb{RESET}"),
-            ({"warm": True}, f"{GREY}cache warm\u21bb{RESET}"),
+            ({"warm": True, "expires_at": NOW + 60}, f"{GREY}cache\u21bb {statusline.clock(NOW + 60)}{RESET}"),
+            ({"warm": True}, f"{GREY}cache\u21bb warm{RESET}"),
             # Nothing is left to compact before: the cache has expired.
             ({"warm": False}, f"{YELLOW}cache cold{RESET}"),
             ({"warm": True, "expires_at": NOW}, f"{YELLOW}cache cold{RESET}"),
@@ -1036,9 +1036,9 @@ class RightPartTest(unittest.TestCase):
     def test_marks_follow_the_settings(self):
         session = {"context_window": {"used_percentage": 46}, "prompt_cache": {"warm": True}}
         for auto, idle, shown in (
-            (True, True, f"{GREY}ctx 46%\u21bb{RESET}  {GREY}cache warm\u21bb{RESET}"),
-            (True, False, f"{GREY}ctx 46%\u21bb{RESET}  {GREY}cache warm{RESET}"),
-            (False, True, f"{GREY}ctx 46%{RESET}  {GREY}cache warm\u21bb{RESET}"),
+            (True, True, f"{GREY}ctx\u21bb 46%{RESET}  {GREY}cache\u21bb warm{RESET}"),
+            (True, False, f"{GREY}ctx\u21bb 46%{RESET}  {GREY}cache warm{RESET}"),
+            (False, True, f"{GREY}ctx 46%{RESET}  {GREY}cache\u21bb warm{RESET}"),
             (False, False, f"{GREY}ctx 46%{RESET}  {GREY}cache warm{RESET}"),
         ):
             with self.subTest(auto=auto, idle=idle):

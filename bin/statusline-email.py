@@ -6,7 +6,7 @@
 """Claude Code status line: account, profile, cwd; context, cache, quota used.
 
 Prints e.g. `(me@mith.ro / work) /home/tim/local`, and at the right of the
-row `ctx 46% (183k/400k)↻  cache 12:04PM↻  5h 24% (2h 14m) 7d 12% (4d 9h)`.
+row `ctx↻ 46% (183k/400k)  cache↻ 12:04PM  5h 24% (2h 14m) 7d 12% (4d 9h)`.
 The
 working directory comes from the session JSON on stdin
 (workspace.current_dir, then cwd).
@@ -57,8 +57,8 @@ happens, and the cache expires while nothing does. It is written as the clock
 in the tmux status line is (CLOCK_ZONE, CLOCK_FORMAT), whatever the machine's
 own zone, so the two can be compared at a glance.
 
-A `↻` after the context says Claude Code compacts it by itself at that limit
-(the autoCompactEnabled setting), and one after the cache's time that it
+A `↻` on the `ctx` says Claude Code compacts the context by itself at that
+limit (the autoCompactEnabled setting), and one on the `cache` that it
 compacts a long conversation left idle (idleCompaction). Claude Code does not
 send its settings, so these two are read from its settings files, in its
 order: managed, the project's local and shared ones, the user's.
@@ -431,8 +431,8 @@ CRITICAL_COLOUR = "31"
 # cyan when Claude Code keeps the context under less than the model could hold.
 LIMIT_WHOLE_COLOUR = "32"
 LIMIT_LESS_COLOUR = "36"
-# After the context when Claude Code compacts it at that limit by itself, and
-# after the cache's expiry when it compacts a long idle conversation then.
+# On the `ctx` when Claude Code compacts the context at that limit by itself,
+# and on the `cache` when it compacts a long conversation left idle.
 COMPACT_MARK = "\u21bb"  # ↻ CLOCKWISE OPEN CIRCLE ARROW
 # Claude Code's managed settings on Linux; they win over every other file.
 MANAGED_SETTINGS = pathlib.Path("/etc/claude-code/managed-settings.json")
@@ -676,14 +676,13 @@ def context_part(session: object, compacts: bool = False) -> str:
 
     The percentage, then the tokens and the limit in use in thousands, each
     only if it is known. The limit in its own colour: whether it is the
-    model's whole context window. Then COMPACT_MARK if Claude Code `compacts`
-    the context by itself.
+    model's whole context window. COMPACT_MARK on the `ctx` if Claude Code
+    `compacts` the context by itself.
     """
-    mark = COMPACT_MARK if compacts else ""
     context = session.get("context_window") if isinstance(session, dict) else None
     if not isinstance(context, dict):
         return ""
-    words = ["ctx"]
+    words = ["ctx" + (COMPACT_MARK if compacts else "")]
     colour = CONTEXT_COLOUR
     used = context.get("used_percentage")
     if is_number(used):
@@ -691,24 +690,24 @@ def context_part(session: object, compacts: bool = False) -> str:
         colour = used_colour(used_percent(used), CONTEXT_COLOUR)
     tokens = context_tokens(context)
     if tokens is None:
-        return tinted(" ".join(words) + mark, colour) if len(words) > 1 else ""
+        return tinted(" ".join(words), colour) if len(words) > 1 else ""
     words.append(f"({thousands(tokens)}")
     size = context.get("context_window_size")
     size = size if is_number(size) and size > 0 else None
     limit = limit_in_use(tokens, used, size) if is_number(used) else None
     if limit is None:
-        return tinted(" ".join(words) + ")" + mark, colour)
+        return tinted(" ".join(words) + ")", colour)
     if size is None:
-        return tinted(f"{' '.join(words)}/{thousands(limit)}){mark}", colour)
+        return tinted(f"{' '.join(words)}/{thousands(limit)})", colour)
     limit_colour = LIMIT_WHOLE_COLOUR if limit >= size else LIMIT_LESS_COLOUR
-    return tinted(" ".join(words) + "/", colour) + tinted(thousands(limit), limit_colour) + tinted(")" + mark, colour)
+    return tinted(" ".join(words) + "/", colour) + tinted(thousands(limit), limit_colour) + tinted(")", colour)
 
 
 def cache_part(session: object, now: float, compacts: bool = False) -> str:
     """When the prompt cache expires: `cache 12:04PM`, or `cache cold`.
 
-    While it is warm, then COMPACT_MARK if Claude Code `compacts` a long
-    conversation left idle.
+    While it is warm, COMPACT_MARK on the `cache` if Claude Code `compacts` a
+    long conversation left idle.
     """
     mark = COMPACT_MARK if compacts else ""
     cache = session.get("prompt_cache") if isinstance(session, dict) else None
@@ -719,8 +718,8 @@ def cache_part(session: object, now: float, compacts: bool = False) -> str:
     if not warm or (is_number(expires_at) and expires_at <= now):
         return tinted("cache cold", WARNING_COLOUR)
     if not is_number(expires_at):
-        return tinted(f"cache warm{mark}", CONTEXT_COLOUR)
-    return tinted(f"cache {clock(expires_at)}{mark}", CONTEXT_COLOUR)
+        return tinted(f"cache{mark} warm", CONTEXT_COLOUR)
+    return tinted(f"cache{mark} {clock(expires_at)}", CONTEXT_COLOUR)
 
 
 def quota_part(session: object, now: float) -> str:
