@@ -6,7 +6,7 @@
 """Claude Code status line: account, profile, cwd; context, cache, quota left.
 
 Prints e.g. `(me@mith.ro / work) /home/tim/local`, and at the right of the
-row `ctx 46%  cache 12:04  5h 76% left (2h 14m) 7d 88% left (4d 9h)`. The
+row `ctx 46%  cache 12:04  5h 76% left (2h 14m) 88% left (4d 9h)`. The
 working directory comes from the session JSON on stdin
 (workspace.current_dir, then cwd).
 
@@ -393,8 +393,9 @@ def account_part() -> str:
 
 
 # Windows shown first, in this order, under these names; any other window
-# follows by name, under its key (seven_day_opus is `7d opus`).
-WINDOW_LABELS = {"five_hour": "5h", "seven_day": "7d", "spend_limit": "spend"}
+# follows by name, under its key (seven_day_opus is `opus`). The weekly limit
+# has no name: it is the limit, and the quota with no name in front of it.
+WINDOW_LABELS = {"five_hour": "5h", "seven_day": "", "spend_limit": "spend"}
 # xterm colours of the right of the row: grey, then yellow and red as a
 # warning. The levels are those of Claude Code's own usage meter (75% and 90%
 # used), for the context window as for a rate limit window.
@@ -436,7 +437,7 @@ def window_label(key: str) -> str:
     for known in ("five_hour", "seven_day"):
         if key.startswith(known + "_"):
             rest = key[len(known) + 1 :].replace("_", " ")
-            return printable(f"{WINDOW_LABELS[known]} {rest}")
+            return printable(f"{WINDOW_LABELS[known]} {rest}".strip())
     return printable(WINDOW_LABELS.get(key, key.replace("_", " ")))
 
 
@@ -446,12 +447,12 @@ def is_number(value: object) -> bool:
 
 
 def window_part(key: str, window: object, now: float) -> str:
-    """One window, e.g. `7d 88% left (4d 9h)` in its colour; "" if it has no quota."""
+    """One window, e.g. `5h 76% left (2h 14m)` in its colour; "" if it has no quota."""
     if not isinstance(window, dict) or not is_number(window.get("used_percentage")):
         return ""
     # Rounded down: never show quota that is not there.
     left = int(min(100.0, max(0.0, 100.0 - window["used_percentage"])))
-    text = f"{window_label(key)} {left}% left"
+    text = f"{window_label(key)} {left}% left".strip()
     resets_at = window.get("resets_at")
     if is_number(resets_at):
         if resets_at <= now:

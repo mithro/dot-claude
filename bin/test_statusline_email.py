@@ -570,9 +570,9 @@ class WindowLabelTest(unittest.TestCase):
     def test_labels(self):
         for key, label in (
             ("five_hour", "5h"),
-            ("seven_day", "7d"),
-            ("seven_day_opus", "7d opus"),
-            ("seven_day_oauth_apps", "7d oauth apps"),
+            ("seven_day", ""),
+            ("seven_day_opus", "opus"),
+            ("seven_day_oauth_apps", "oauth apps"),
             ("spend_limit", "spend"),
             ("monthly", "monthly"),
             ("x\033[2J_y", "x[2J y"),
@@ -588,7 +588,7 @@ class QuotaPartTest(unittest.TestCase):
     def test_the_session_claude_code_sent(self):
         # Recorded from Claude Code 2.1.347 on 15 Dec 2026: seven_day only.
         session = limits(seven_day={"used_percentage": 12, "resets_at": 1_797_674_400})
-        self.assertEqual(self.part(session), f"{GREY}7d 88% left (4d 9h){RESET}")
+        self.assertEqual(self.part(session), f"{GREY}88% left (4d 9h){RESET}")
 
     def test_five_hour_comes_first_then_seven_day_then_the_rest_by_name(self):
         session = limits(
@@ -600,8 +600,8 @@ class QuotaPartTest(unittest.TestCase):
         self.assertEqual(
             self.part(session),
             f"{GREY}5h 76% left (2h 14m){RESET} "
-            f"{GREY}7d 58% left (3d 0h){RESET} "
-            f"{GREY}7d opus 50% left (2d 0h){RESET} "
+            f"{GREY}58% left (3d 0h){RESET} "
+            f"{GREY}opus 50% left (2d 0h){RESET} "
             f"{GREY}spend 37% left (10d 0h){RESET}",
         )
 
@@ -633,14 +633,14 @@ class QuotaPartTest(unittest.TestCase):
     def test_window_without_a_reset_time_shows_the_quota_alone(self):
         for window in ({"used_percentage": 12}, {"used_percentage": 12, "resets_at": "soon"}):
             with self.subTest(window=window):
-                self.assertEqual(self.part(limits(seven_day=window)), f"{GREY}7d 88% left{RESET}")
+                self.assertEqual(self.part(limits(seven_day=window)), f"{GREY}88% left{RESET}")
 
     def test_window_that_has_already_reset_is_dropped(self):
         session = limits(
             five_hour={"used_percentage": 99, "resets_at": NOW},
             seven_day={"used_percentage": 12, "resets_at": NOW + DAY},
         )
-        self.assertEqual(self.part(session), f"{GREY}7d 88% left (1d 0h){RESET}")
+        self.assertEqual(self.part(session), f"{GREY}88% left (1d 0h){RESET}")
 
     def test_nothing_to_show(self):
         for session in (
@@ -742,7 +742,7 @@ class RightPartTest(unittest.TestCase):
     def test_context_then_cache_then_quota(self):
         self.assertEqual(
             statusline.right_part(self.SESSION, NOW),
-            f"{GREY}ctx 46%{RESET}  {YELLOW}cache cold{RESET}  {GREY}7d 88% left (1d 0h){RESET}",
+            f"{GREY}ctx 46%{RESET}  {YELLOW}cache cold{RESET}  {GREY}88% left (1d 0h){RESET}",
         )
 
     def test_missing_parts_leave_no_gap(self):
@@ -753,7 +753,7 @@ class RightPartTest(unittest.TestCase):
         err = io.StringIO()
         with mock.patch.object(statusline, "cache_part", side_effect=RuntimeError("boom")), contextlib.redirect_stderr(err):
             right = statusline.right_part(self.SESSION, NOW)
-        self.assertEqual(right, f"{GREY}ctx 46%{RESET}  {GREY}7d 88% left (1d 0h){RESET}")
+        self.assertEqual(right, f"{GREY}ctx 46%{RESET}  {GREY}88% left (1d 0h){RESET}")
         self.assertIn("RuntimeError: boom", err.getvalue())
 
 
@@ -815,7 +815,7 @@ class QuotaLineTest(ProfileTestCase):
     run_main = WindowNameTest.run_main
     SESSION = json.dumps({"cwd": "/a", **limits(seven_day={"used_percentage": 12, "resets_at": NOW + DAY})})
     LEFT = LINE.rstrip("\n")
-    RIGHT = f"{GREY}7d 88% left (1d 0h){RESET}"
+    RIGHT = f"{GREY}88% left (1d 0h){RESET}"
 
     def run_quota(self, columns: str | None):
         with mock.patch.dict(os.environ), mock.patch.object(statusline.time, "time", return_value=NOW):
