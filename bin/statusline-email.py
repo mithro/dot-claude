@@ -3,10 +3,11 @@
 # requires-python = ">=3.10"
 # dependencies = []
 # ///
-"""Claude Code status line: the logged-in claude.ai account, the profile, the cwd.
+"""Claude Code status line: the account, the profile, the cwd, the quota left.
 
-Prints e.g. `(me@mith.ro / work) /home/tim/local`. The working directory
-comes from the session JSON on stdin (workspace.current_dir, then cwd).
+Prints e.g. `(me@mith.ro / work) /home/tim/local`, and at the right of the
+row `5h 76% left (2h 14m) 7d 88% left (4d 9h)`. The working directory comes
+from the session JSON on stdin (workspace.current_dir, then cwd).
 
 The profile is claude-profile's name for the config directory the session
 runs in: $CLAUDE_PROFILE, which claude-profile sets in a session it starts,
@@ -40,6 +41,18 @@ account may use, so a new account can never pass for a known one, and two
 accounts without a colour look alike ("not set up yet") here as in
 claude-profile's other tools.
 
+The quota is the session JSON's rate_limits: for each window in it
+(five_hour, seven_day, and any other Claude Code sends) the share of the limit
+still unused, and in brackets the time until the window resets. Claude Code
+sends rate_limits only to a claude.ai subscriber (or behind a gateway with a
+spend limit), only after the session's first API response, and only the
+windows that apply, so the quota can be missing or partial; nothing is shown
+for what is not there. The numbers are as old as the session's last API
+response: use in another session shows up here with this one's next reply.
+Claude Code has no right-aligned field, so the quota is pushed to the right
+with spaces, up to RIGHT_MARGIN columns short of $COLUMNS (which Claude Code
+sets to the terminal's width).
+
 Once the line is printed, the session is handed to tmux_window_name.py (next to
 this file), which names the tmux window after the session's title. Nothing it
 does can change the line or the exit status: a failure there is a traceback on
@@ -47,6 +60,7 @@ stderr.
 """
 
 import json
+import math
 import os
 import pathlib
 import signal
@@ -55,6 +69,7 @@ import subprocess
 import sys
 import time
 import traceback
+import unicodedata
 
 # Shown in place of any part (account, directory) we cannot find.
 UNKNOWN = "???"
@@ -368,6 +383,132 @@ def account_part() -> str:
     return f"({UNKNOWN} / {profile})"
 
 
+# Windows shown first, in this order, under these names; any other window
+# follows by name, under its key (seven_day_opus is `7d opus`).
+WINDOW_LABELS = {"five_hour": "5h", "seven_day": "7d", "spend_limit": "spend"}
+# xterm colours of a window: grey, then yellow and red as the quota runs out.
+QUOTA_COLOUR = "38;5;245"
+QUOTA_LOW = (25, "33")  # percent left, at or under which: yellow
+QUOTA_OUT = (10, "31")  # red
+# Columns kept free at the end of the row. Claude Code's statusline page: "make
+# it at least four columns narrower than the terminal", or it is cut short.
+RIGHT_MARGIN = 4
+# Between the directory and a quota that cannot be pushed to the right.
+GAP = "  "
+
+
+def format_remaining(seconds: float) -> str:
+    """A time until a reset in its two largest units: `4d 9h`, `2h 14m`, `14m`."""
+    minutes = int(seconds // 60)
+    if minutes < 1:
+        return "<1m"
+    hours, minutes = divmod(minutes, 60)
+    days, hours = divmod(hours, 24)
+    if days:
+        return f"{days}d {hours}h"
+    if hours:
+        return f"{hours}h {minutes}m"
+    return f"{minutes}m"
+
+
+def window_label(key: str) -> str:
+    """The short name of a rate limit window, from its key in rate_limits."""
+    for known in ("five_hour", "seven_day"):
+        if key.startswith(known + "_"):
+            rest = key[len(known) + 1 :].replace("_", " ")
+            return printable(f"{WINDOW_LABELS[known]} {rest}")
+    return printable(WINDOW_LABELS.get(key, key.replace("_", " ")))
+
+
+def is_number(value: object) -> bool:
+    """A finite JSON number. bool is an int subclass; true is not a number."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def window_part(key: str, window: object, now: float) -> str:
+    """One window, e.g. `7d 88% left (4d 9h)` in its colour; "" if it has no quota."""
+    if not isinstance(window, dict) or not is_number(window.get("used_percentage")):
+        return ""
+    # Rounded down: never show quota that is not there.
+    left = int(min(100.0, max(0.0, 100.0 - window["used_percentage"])))
+    text = f"{window_label(key)} {left}% left"
+    resets_at = window.get("resets_at")
+    if is_number(resets_at):
+        if resets_at <= now:
+            # The window has reset, so its numbers are the last window's.
+            # Claude Code drops such a window itself; this is for a late run.
+            return ""
+        text += f" ({format_remaining(resets_at - now)})"
+    colour = QUOTA_COLOUR
+    for threshold, warning in (QUOTA_LOW, QUOTA_OUT):
+        if left <= threshold:
+            colour = warning
+    return f"\033[{colour}m{text}\033[0m"
+
+
+def quota_part(session: object, now: float) -> str:
+    """The quota left in each of the session's rate limit windows; "" if none."""
+    limits = session.get("rate_limits") if isinstance(session, dict) else None
+    if not isinstance(limits, dict):
+        return ""
+    known = [key for key in WINDOW_LABELS if key in limits]
+    others = sorted(key for key in limits if isinstance(key, str) and key not in WINDOW_LABELS)
+    # Per-model windows sit with the window they belong to, before the spend limit.
+    order = [key for key in known if key != "spend_limit"] + others + [key for key in known if key == "spend_limit"]
+    parts = (window_part(key, limits[key], now) for key in order)
+    return " ".join(part for part in parts if part)
+
+
+def display_width(text: str) -> int:
+    """The terminal columns `text` takes: colour codes none, wide characters two."""
+    width = 0
+    in_escape = False
+    for ch in text:
+        if in_escape:
+            # A colour code is ESC [ ... m; ours hold only digits and `;`.
+            in_escape = ch != "m"
+        elif ch == "\033":
+            in_escape = True
+        elif unicodedata.combining(ch) or not ch.isprintable():
+            continue
+        else:
+            width += 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+    return width
+
+
+def terminal_columns() -> int | None:
+    """The terminal's width, which Claude Code puts in $COLUMNS; None if it did not."""
+    try:
+        columns = int(os.environ.get("COLUMNS", ""))
+    except ValueError:
+        return None
+    return columns if columns > 0 else None
+
+
+def layout(left: str, right: str, columns: int | None) -> str:
+    """`left`, and `right` ending RIGHT_MARGIN columns short of the terminal's edge.
+
+    Without a known width, or with too little room, `right` follows `left`
+    after GAP and Claude Code cuts the row where it must.
+    """
+    if not right:
+        return left
+    if columns is None:
+        return left + GAP + right
+    padding = columns - RIGHT_MARGIN - display_width(left) - display_width(right)
+    return left + " " * max(padding, len(GAP)) + right
+
+
+def status_line(session: object) -> str:
+    left = f"{account_part()} {cwd_part(session_cwd(session))}"
+    try:
+        right = quota_part(session, time.time())
+    except Exception:  # A bug in the quota costs the quota, not the line.
+        traceback.print_exc()
+        right = ""
+    return layout(left, right, terminal_columns())
+
+
 def name_window(session: object) -> None:
     """Name the tmux window after the session. Never raises."""
     try:
@@ -385,7 +526,7 @@ def main() -> int:
     session = parse_session(sys.stdin.read())
     # Flushed before the window is named: Claude Code cancels a status line
     # command that outlives the next refresh, and the line matters more.
-    print(f"{account_part()} {cwd_part(session_cwd(session))}", flush=True)
+    print(status_line(session), flush=True)
     name_window(session)
     return 0
 

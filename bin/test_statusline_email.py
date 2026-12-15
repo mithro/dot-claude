@@ -539,5 +539,212 @@ class CacheTest(ProfileTestCase):
         self.assertFalse(self.cache().exists())
 
 
+NOW = 1_797_293_889
+HOUR = 3600
+DAY = 24 * HOUR
+GREY, YELLOW, RED, RESET = "\033[38;5;245m", "\033[33m", "\033[31m", "\033[0m"
+
+
+def limits(**windows) -> dict:
+    return {"rate_limits": windows}
+
+
+class RemainingTimeTest(unittest.TestCase):
+    def test_formats(self):
+        for seconds, text in (
+            (0, "<1m"),
+            (59, "<1m"),
+            (60, "1m"),
+            (59 * 60 + 59, "59m"),
+            (HOUR, "1h 0m"),
+            (2 * HOUR + 14 * 60 + 30, "2h 14m"),
+            (DAY - 1, "23h 59m"),
+            (DAY, "1d 0h"),
+            (4 * DAY + 9 * HOUR + 59 * 60, "4d 9h"),
+        ):
+            with self.subTest(seconds=seconds):
+                self.assertEqual(statusline.format_remaining(seconds), text)
+
+
+class WindowLabelTest(unittest.TestCase):
+    def test_labels(self):
+        for key, label in (
+            ("five_hour", "5h"),
+            ("seven_day", "7d"),
+            ("seven_day_opus", "7d opus"),
+            ("seven_day_oauth_apps", "7d oauth apps"),
+            ("spend_limit", "spend"),
+            ("monthly", "monthly"),
+            ("x\033[2J_y", "x[2J y"),
+        ):
+            with self.subTest(key=key):
+                self.assertEqual(statusline.window_label(key), label)
+
+
+class QuotaPartTest(unittest.TestCase):
+    def part(self, session: object) -> str:
+        return statusline.quota_part(session, NOW)
+
+    def test_the_session_claude_code_sent(self):
+        # Recorded from Claude Code 2.1.347 on 15 Dec 2026: seven_day only.
+        session = limits(seven_day={"used_percentage": 12, "resets_at": 1_797_674_400})
+        self.assertEqual(self.part(session), f"{GREY}7d 88% left (4d 9h){RESET}")
+
+    def test_five_hour_comes_first_then_seven_day_then_the_rest_by_name(self):
+        session = limits(
+            spend_limit={"used_percentage": 62.8, "resets_at": NOW + 10 * DAY, "used_usd": 314.12},
+            seven_day_opus={"used_percentage": 50, "resets_at": NOW + 2 * DAY},
+            seven_day={"used_percentage": 41.2, "resets_at": NOW + 3 * DAY},
+            five_hour={"used_percentage": 23.5, "resets_at": NOW + 2 * HOUR + 14 * 60},
+        )
+        self.assertEqual(
+            self.part(session),
+            f"{GREY}5h 76% left (2h 14m){RESET} "
+            f"{GREY}7d 58% left (3d 0h){RESET} "
+            f"{GREY}7d opus 50% left (2d 0h){RESET} "
+            f"{GREY}spend 37% left (10d 0h){RESET}",
+        )
+
+    def test_colour_warns_as_the_quota_runs_out(self):
+        for used, left, colour in (
+            (74, 26, GREY),
+            (75, 25, YELLOW),
+            (89, 11, YELLOW),
+            (90, 10, RED),
+            (100, 0, RED),
+        ):
+            with self.subTest(used=used):
+                session = limits(five_hour={"used_percentage": used, "resets_at": NOW + 60})
+                self.assertEqual(self.part(session), f"{colour}5h {left}% left (1m){RESET}")
+
+    def test_never_rounds_up_to_quota_that_is_not_there(self):
+        # 99.6% used is 0.4% left: "0% left", and 0.4% used is not "100% left".
+        for used, left in ((99.6, 0), (0.4, 99), (0, 100)):
+            with self.subTest(used=used):
+                session = limits(five_hour={"used_percentage": used, "resets_at": NOW + 60})
+                self.assertIn(f"5h {left}% left", self.part(session))
+
+    def test_out_of_range_percentage_is_clamped(self):
+        for used, left in ((130, 0), (-5, 100)):
+            with self.subTest(used=used):
+                session = limits(five_hour={"used_percentage": used, "resets_at": NOW + 60})
+                self.assertIn(f"5h {left}% left", self.part(session))
+
+    def test_window_without_a_reset_time_shows_the_quota_alone(self):
+        for window in ({"used_percentage": 12}, {"used_percentage": 12, "resets_at": "soon"}):
+            with self.subTest(window=window):
+                self.assertEqual(self.part(limits(seven_day=window)), f"{GREY}7d 88% left{RESET}")
+
+    def test_window_that_has_already_reset_is_dropped(self):
+        session = limits(
+            five_hour={"used_percentage": 99, "resets_at": NOW},
+            seven_day={"used_percentage": 12, "resets_at": NOW + DAY},
+        )
+        self.assertEqual(self.part(session), f"{GREY}7d 88% left (1d 0h){RESET}")
+
+    def test_nothing_to_show(self):
+        for session in (
+            None,
+            [],
+            {},
+            {"rate_limits": None},
+            {"rate_limits": []},
+            {"rate_limits": {}},
+            limits(seven_day=None),
+            limits(seven_day={}),
+            limits(seven_day={"resets_at": NOW + DAY}),
+            limits(seven_day={"used_percentage": "12"}),
+            limits(seven_day={"used_percentage": True}),
+            limits(seven_day={"used_percentage": float("nan")}),
+        ):
+            with self.subTest(session=session):
+                self.assertEqual(self.part(session), "")
+
+
+class DisplayWidthTest(unittest.TestCase):
+    def test_widths(self):
+        for text, width in (
+            ("", 0),
+            ("abc", 3),
+            ("\033[38;5;42m(a)\033[0m \033[01;34m/b\033[00m", 6),
+            ("⌂a", 2),  # ⌂ is one cell
+            ("日本", 4),
+            ("é", 1),  # a combining accent takes no cell
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(statusline.display_width(text), width)
+
+
+class LayoutTest(unittest.TestCase):
+    def test_right_part_ends_at_the_margin(self):
+        line = statusline.layout("left", "right", 40)
+        self.assertEqual(line, "left" + " " * (40 - statusline.RIGHT_MARGIN - 9) + "right")
+        self.assertEqual(statusline.display_width(line), 40 - statusline.RIGHT_MARGIN)
+
+    def test_colour_codes_take_no_room(self):
+        left, right = "\033[01;34mleft\033[00m", f"{GREY}right{RESET}"
+        line = statusline.layout(left, right, 40)
+        self.assertEqual(statusline.display_width(line), 40 - statusline.RIGHT_MARGIN)
+        self.assertTrue(line.startswith(left) and line.endswith(right))
+
+    def test_no_right_part_leaves_the_line_alone(self):
+        self.assertEqual(statusline.layout("left", "", 40), "left")
+
+    def test_unknown_width_puts_it_straight_after(self):
+        self.assertEqual(statusline.layout("left", "right", None), "left  right")
+
+    def test_too_narrow_puts_it_straight_after(self):
+        exact = 4 + 2 + 5 + statusline.RIGHT_MARGIN
+        self.assertEqual(statusline.layout("left", "right", exact), "left  right")
+        self.assertEqual(statusline.layout("left", "right", exact - 1), "left  right")
+        self.assertEqual(statusline.layout("left", "right", exact + 1), "left   right")
+
+
+class TerminalColumnsTest(unittest.TestCase):
+    def test_columns(self):
+        for value, columns in (("192", 192), (" 80 ", 80), ("", None), ("wide", None), ("0", None), ("-3", None)):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {"COLUMNS": value}):
+                self.assertEqual(statusline.terminal_columns(), columns)
+
+    def test_unset(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("COLUMNS", None)
+            self.assertIsNone(statusline.terminal_columns())
+
+
+class QuotaLineTest(ProfileTestCase):
+    """main() puts the quota at the right of the line."""
+
+    LINE = WindowNameTest.LINE
+    run_main = WindowNameTest.run_main
+    SESSION = json.dumps({"cwd": "/a", **limits(seven_day={"used_percentage": 12, "resets_at": NOW + DAY})})
+    LEFT = LINE.rstrip("\n")
+    RIGHT = f"{GREY}7d 88% left (1d 0h){RESET}"
+
+    def run_quota(self, columns: str | None):
+        with mock.patch.dict(os.environ), mock.patch.object(statusline.time, "time", return_value=NOW):
+            os.environ.pop("COLUMNS", None)
+            if columns is not None:
+                os.environ["COLUMNS"] = columns
+            return self.run_main(self.SESSION, mock.Mock())
+
+    def test_quota_is_right_aligned(self):
+        status, out, err = self.run_quota("80")
+        self.assertEqual((status, err), (0, ""))
+        self.assertTrue(out.startswith(self.LEFT + "  "))
+        self.assertTrue(out.endswith(self.RIGHT + "\n"))
+        self.assertEqual(statusline.display_width(out.rstrip("\n")), 80 - statusline.RIGHT_MARGIN)
+
+    def test_quota_without_a_width(self):
+        status, out, err = self.run_quota(None)
+        self.assertEqual((status, out, err), (0, f"{self.LEFT}  {self.RIGHT}\n", ""))
+
+    def test_a_bug_in_the_quota_costs_only_the_quota(self):
+        with mock.patch.object(statusline, "quota_part", side_effect=RuntimeError("boom")):
+            status, out, err = self.run_quota("80")
+        self.assertEqual((status, out), (0, self.LINE))
+        self.assertIn("RuntimeError: boom", err)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
