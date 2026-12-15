@@ -542,7 +542,7 @@ class CacheTest(ProfileTestCase):
 NOW = 1_797_293_889
 HOUR = 3600
 DAY = 24 * HOUR
-GREY, YELLOW, RED, RESET = "\033[38;5;245m", "\033[33m", "\033[31m", "\033[0m"
+GREY, WHITE, YELLOW, RED, RESET = "\033[38;5;245m", "\033[37m", "\033[33m", "\033[31m", "\033[0m"
 
 
 def limits(**windows) -> dict:
@@ -599,7 +599,7 @@ class QuotaPartTest(unittest.TestCase):
     def test_the_session_claude_code_sent(self):
         # Recorded from Claude Code 2.1.347 on 15 Dec 2026: seven_day only.
         session = limits(seven_day={"used_percentage": 12, "resets_at": 1_797_674_400})
-        self.assertEqual(self.part(session), f"{GREY}12% (4d 9h){RESET}")
+        self.assertEqual(self.part(session), f"{WHITE}12% (4d 9h){RESET}")
 
     def test_five_hour_comes_first_then_seven_day_then_the_rest_by_name(self):
         session = limits(
@@ -610,10 +610,10 @@ class QuotaPartTest(unittest.TestCase):
         )
         self.assertEqual(
             self.part(session),
-            f"{GREY}5h 24% (2h 14m){RESET} "
-            f"{GREY}7d 41% (3d 0h){RESET} "
-            f"{GREY}7d opus 50% (2d 0h){RESET} "
-            f"{GREY}spend 63% (10d 0h){RESET}",
+            f"{WHITE}5h 24% (2h 14m){RESET} "
+            f"{WHITE}7d 41% (3d 0h){RESET} "
+            f"{WHITE}7d opus 50% (2d 0h){RESET} "
+            f"{WHITE}spend 63% (10d 0h){RESET}",
         )
 
     def test_two_windows_are_both_named(self):
@@ -621,11 +621,11 @@ class QuotaPartTest(unittest.TestCase):
             seven_day={"used_percentage": 12, "resets_at": NOW + DAY},
             five_hour={"used_percentage": 30, "resets_at": NOW + HOUR},
         )
-        self.assertEqual(self.part(session), f"{GREY}5h 30% (1h 0m){RESET} {GREY}7d 12% (1d 0h){RESET}")
+        self.assertEqual(self.part(session), f"{WHITE}5h 30% (1h 0m){RESET} {WHITE}7d 12% (1d 0h){RESET}")
 
     def test_one_window_other_than_the_week_keeps_its_name(self):
         session = limits(five_hour={"used_percentage": 30, "resets_at": NOW + HOUR})
-        self.assertEqual(self.part(session), f"{GREY}5h 30% (1h 0m){RESET}")
+        self.assertEqual(self.part(session), f"{WHITE}5h 30% (1h 0m){RESET}")
 
     def test_only_windows_that_are_shown_count(self):
         # The five-hour window has reset and the spend limit has no percentage:
@@ -635,10 +635,10 @@ class QuotaPartTest(unittest.TestCase):
             seven_day={"used_percentage": 12, "resets_at": NOW + DAY},
             spend_limit={"used_usd": 3},
         )
-        self.assertEqual(self.part(session), f"{GREY}12% (1d 0h){RESET}")
+        self.assertEqual(self.part(session), f"{WHITE}12% (1d 0h){RESET}")
 
     def test_colour_warns_as_the_quota_runs_out(self):
-        for used, colour in ((74, GREY), (75, YELLOW), (89, YELLOW), (90, RED), (100, RED)):
+        for used, colour in ((74, WHITE), (75, YELLOW), (89, YELLOW), (90, RED), (100, RED)):
             with self.subTest(used=used):
                 session = limits(five_hour={"used_percentage": used, "resets_at": NOW + 60})
                 self.assertEqual(self.part(session), f"{colour}5h {used}% (1m){RESET}")
@@ -653,7 +653,7 @@ class QuotaPartTest(unittest.TestCase):
     def test_window_without_a_reset_time_shows_the_quota_alone(self):
         for window in ({"used_percentage": 12}, {"used_percentage": 12, "resets_at": "soon"}):
             with self.subTest(window=window):
-                self.assertEqual(self.part(limits(seven_day=window)), f"{GREY}12%{RESET}")
+                self.assertEqual(self.part(limits(seven_day=window)), f"{WHITE}12%{RESET}")
 
     def test_nothing_to_show(self):
         for session in (
@@ -774,7 +774,7 @@ class RightPartTest(unittest.TestCase):
     def test_context_then_cache_then_quota(self):
         self.assertEqual(
             statusline.right_part(self.SESSION, NOW),
-            f"{GREY}ctx 46%{RESET}  {YELLOW}cache cold{RESET}  {GREY}12% (1d 0h){RESET}",
+            f"{GREY}ctx 46%{RESET}  {YELLOW}cache cold{RESET}  {WHITE}12% (1d 0h){RESET}",
         )
 
     def test_missing_parts_leave_no_gap(self):
@@ -785,7 +785,7 @@ class RightPartTest(unittest.TestCase):
         err = io.StringIO()
         with mock.patch.object(statusline, "cache_part", side_effect=RuntimeError("boom")), contextlib.redirect_stderr(err):
             right = statusline.right_part(self.SESSION, NOW)
-        self.assertEqual(right, f"{GREY}ctx 46%{RESET}  {GREY}12% (1d 0h){RESET}")
+        self.assertEqual(right, f"{GREY}ctx 46%{RESET}  {WHITE}12% (1d 0h){RESET}")
         self.assertIn("RuntimeError: boom", err.getvalue())
 
 
@@ -847,7 +847,7 @@ class QuotaLineTest(ProfileTestCase):
     run_main = WindowNameTest.run_main
     SESSION = json.dumps({"cwd": "/a", **limits(seven_day={"used_percentage": 12, "resets_at": NOW + DAY})})
     LEFT = LINE.rstrip("\n")
-    RIGHT = f"{GREY}12% (1d 0h){RESET}"
+    RIGHT = f"{WHITE}12% (1d 0h){RESET}"
 
     def run_quota(self, columns: str | None):
         with mock.patch.dict(os.environ), mock.patch.object(statusline.time, "time", return_value=NOW):

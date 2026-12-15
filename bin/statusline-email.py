@@ -400,10 +400,13 @@ def account_part() -> str:
 # Windows shown first, in this order, under these names; any other window
 # follows by name, under its key (seven_day_opus is `7d opus`).
 WINDOW_LABELS = {"five_hour": "5h", "seven_day": "7d", "spend_limit": "spend"}
-# xterm colours of the right of the row: grey, then yellow and red as a
-# warning. The levels are those of Claude Code's own usage meter (75% and 90%
-# used), for the context window as for a rate limit window.
-QUOTA_COLOUR = "38;5;245"
+# xterm colours of the right of the row: the context and the cache grey, the
+# quota white, then yellow and red as a warning. White is the ANSI colour, as
+# the terminal's own text colour cannot be had: Claude Code draws text without
+# a colour, or in the default colour (39), in its dim grey (38;5;246). The levels are those of Claude Code's own usage
+# meter (75% and 90% used), for the context window as for a rate limit window.
+QUOTA_COLOUR = "37"
+CONTEXT_COLOUR = "38;5;245"
 WARNING_COLOUR = "33"
 CRITICAL_COLOUR = "31"
 USED_HIGH = (75, WARNING_COLOUR)  # percent used, at or over which: yellow
@@ -463,8 +466,8 @@ def used_percent(value: float) -> int:
     return int(min(100.0, max(0.0, value)) + 0.5)
 
 
-def used_colour(used: int) -> str:
-    colour = QUOTA_COLOUR
+def used_colour(used: int, colour: str) -> str:
+    """`colour`, or the warning colour of that much used."""
     for threshold, warning in (USED_HIGH, USED_FULL):
         if used >= threshold:
             colour = warning
@@ -496,7 +499,7 @@ def window_part(key: str, window: object, now: float, alone: bool = False) -> st
             # Claude Code drops such a window itself; this is for a late run.
             return ""
         text += f" ({format_remaining(resets_at - now)})"
-    return tinted(text, used_colour(used))
+    return tinted(text, used_colour(used, QUOTA_COLOUR))
 
 
 def context_part(session: object) -> str:
@@ -506,7 +509,7 @@ def context_part(session: object) -> str:
     if not is_number(used):
         return ""
     used = used_percent(used)
-    return tinted(f"ctx {used}%", used_colour(used))
+    return tinted(f"ctx {used}%", used_colour(used, CONTEXT_COLOUR))
 
 
 def cache_part(session: object, now: float) -> str:
@@ -519,8 +522,8 @@ def cache_part(session: object, now: float) -> str:
     if not warm or (is_number(expires_at) and expires_at <= now):
         return tinted("cache cold", WARNING_COLOUR)
     if not is_number(expires_at):
-        return tinted("cache warm", QUOTA_COLOUR)
-    return tinted(f"cache {clock(expires_at)}", QUOTA_COLOUR)
+        return tinted("cache warm", CONTEXT_COLOUR)
+    return tinted(f"cache {clock(expires_at)}", CONTEXT_COLOUR)
 
 
 def quota_part(session: object, now: float) -> str:
