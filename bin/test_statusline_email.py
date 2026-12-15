@@ -782,6 +782,10 @@ class ContextPartTest(unittest.TestCase):
         self.assertEqual(self.part({"used_percentage": 12, "current_usage": usage}), f"{GREY}ctx 12%{RESET}")
         self.assertEqual(self.part({"current_usage": usage}), "")
 
+    def test_limit_is_never_under_the_tokens_for_a_percentage_over_100(self):
+        context = {"used_percentage": 150, "current_usage": {"input_tokens": 183638}}
+        self.assertEqual(self.part(context), f"{RED}ctx 100% (184k/184k){RESET}")
+
     def test_no_limit_from_a_nearly_empty_context(self):
         for used, tokens, shown in ((1, 5134, "ctx 1% (5k)"), (9, 36000, "ctx 9% (36k)"), (9.9, 39600, "ctx 10% (40k)")):
             with self.subTest(used=used):
@@ -1196,6 +1200,18 @@ class HostileInputTest(unittest.TestCase):
         self.assertEqual(statusline.cwd_part("/home/tim/local"), "\033[01;34m/home/tim/local\033[00m")
         self.assertEqual(statusline.cwd_part("/日本/é"), "\033[01;34m/日本/é\033[00m")
         self.assertEqual(statusline.cwd_part(5), "\033[01;34m5\033[00m")
+
+    def test_directory_name_keeps_everything_else(self):
+        # A no-break space, an ideographic space, a joined emoji (U+200D), a
+        # zero-width non-joiner and a private-use character are not printable
+        # to Python, but they are the directory's name.
+        for name in ("/a\u00a0b", "/c\u3000d", "/\U0001f468\u200d\U0001f469\u200d\U0001f467", "/\u0646\u200c\u0647", "/\ue0b0", "/a b/日本/e\u0301"):
+            with self.subTest(name=name):
+                self.assertEqual(statusline.cwd_part(name), f"\033[01;34m{name}\033[00m")
+
+    def test_every_control_character_is_dropped(self):
+        controls = "".join(chr(code) for code in (*range(0x20), *range(0x7F, 0xA0)))
+        self.assertEqual(statusline.cwd_part(f"/a{controls}b"), "\033[01;34m/ab\033[00m")
 
     def test_is_number(self):
         for value in (0, 1, -1, 0.5, 1e15, 1_797_300_832_000):

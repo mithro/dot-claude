@@ -390,6 +390,15 @@ def session_cwd(session: object) -> str:
         return UNKNOWN
 
 
+def without_controls(name: str) -> str:
+    """`name` without its control characters (ESC, newline, tab: category Cc).
+
+    Less than printable() drops: a directory may be named with a no-break
+    space or a joined emoji, and is shown as it is named.
+    """
+    return "".join(ch for ch in name if unicodedata.category(ch) != "Cc")
+
+
 def cwd_part(cwd: str) -> str:
     """The directory, in the bold blue of the Debian bash prompt.
 
@@ -397,7 +406,7 @@ def cwd_part(cwd: str) -> str:
     in the name are dropped: it cannot move the cursor, colour the row or
     upset the count of its width.
     """
-    return f"\033[01;34m{printable(str(cwd))}\033[00m"
+    return f"\033[01;34m{without_controls(str(cwd))}\033[00m"
 
 
 # The most read of the global config (.claude.json: a few hundred KB, more with
@@ -763,7 +772,8 @@ def context_part(session: object, compacts: bool = False) -> str:
     words.append(f"({thousands(tokens)}")
     size = context.get("context_window_size")
     size = size if is_number(size) and size >= 1000 else None
-    limit = limit_in_use(tokens, used, size) if is_number(used) else None
+    # From the percentage as sent, but no more than all of it.
+    limit = limit_in_use(tokens, min(used, 100.0), size) if is_number(used) else None
     if limit is None:
         return tinted(" ".join(words) + ")", colour)
     if size is None:
