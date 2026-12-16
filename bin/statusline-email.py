@@ -47,7 +47,7 @@ The right of the row is all from the session JSON, and each part is left out
 when Claude Code did not send it (most are missing until the session's first
 API response). First the model, short: `o55` for claude-opus-5-5 (Opus 5.5),
 `f52` for Fable 5.2, in the family's light colour (MODEL_COLOURS); a model
-that is not Claude's is shown by its whole name, in grey. `ctx` is context_window.used_percentage, how full the context
+that is not Claude's is shown by its whole name, in white. `ctx` is context_window.used_percentage, how full the context
 window is, and then in brackets the tokens in it, in thousands (from
 context_window.current_usage), over the limit that is a percentage of: green
 when it is the model's whole context window (context_window_size), cyan when
@@ -753,9 +753,18 @@ def limit_in_use(tokens: int, used: float, size: float | None) -> int | None:
 
 
 # The colour of each Claude model family's short name: light ones, so they
-# sit with the grey beside them and do not pass for an account's colour. A
-# family not here is grey.
-MODEL_COLOURS = {"opus": "38;5;183", "sonnet": "38;5;152", "haiku": "38;5;157", "fable": "38;5;223"}
+# sit with the grey beside them and do not pass for an account's colour.
+# Mythos is the gold beside Fable's peach. Any other model is OTHER_MODEL_COLOUR.
+MODEL_COLOURS = {
+    "opus": "38;5;183",  # light plum
+    "sonnet": "38;5;152",  # pale cyan
+    "haiku": "38;5;157",  # pale green
+    "fable": "38;5;223",  # pale peach
+    "mythos": "38;5;222",  # light gold
+}
+# A Claude family not in MODEL_COLOURS, and a model that is not Claude's: the
+# white of the quota.
+OTHER_MODEL_COLOUR = QUOTA_COLOUR
 # The most version numbers in a short name: a version is two or three.
 MODEL_VERSION_MAX = 3
 
@@ -790,7 +799,7 @@ def model_part(session: object) -> str:
 
     Short (model_short), from model.id, else model.display_name, in its
     family's colour. A model whose name does not shorten is shown whole, its
-    display_name else its id, in grey. Control characters are dropped, as
+    display_name else its id, in white. Control characters are dropped, as
     from the profile's name, but any other space (a no-break space) is written
     as a plain one first, so the words do not run together.
     """
@@ -808,10 +817,10 @@ def model_part(session: object) -> str:
         short = model_short(names[key]) if key in names else None
         if short is not None:
             text, family = short
-            return tinted(text, MODEL_COLOURS.get(family, CONTEXT_COLOUR))
+            return tinted(text, MODEL_COLOURS.get(family, OTHER_MODEL_COLOUR))
     for key in ("display_name", "id"):
         if key in names:
-            return tinted(names[key], CONTEXT_COLOUR)
+            return tinted(names[key], OTHER_MODEL_COLOUR)
     return ""
 
 
