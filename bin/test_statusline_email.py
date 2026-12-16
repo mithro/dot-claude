@@ -234,13 +234,13 @@ class ModelPartTest(unittest.TestCase):
 
     def test_display_name(self):
         session = {"model": {"id": "claude-opus-5-5", "display_name": "Opus 5.5"}}
-        self.assertEqual(statusline.model_part(session), "\033[35mOpus 5.5\033[0m")
+        self.assertEqual(statusline.model_part(session), "\033[38;5;245mOpus 5.5\033[0m")
 
     def test_id_when_no_display_name(self):
         for model in ({"id": "claude-opus-5-5"}, {"id": "claude-opus-5-5", "display_name": ""},
                       {"id": "claude-opus-5-5", "display_name": None}):
             with self.subTest(model=model):
-                self.assertEqual(statusline.model_part({"model": model}), "\033[35mclaude-opus-5-5\033[0m")
+                self.assertEqual(statusline.model_part({"model": model}), "\033[38;5;245mclaude-opus-5-5\033[0m")
 
     def test_nothing_without_a_model(self):
         for session in (None, "x", [], {}, {"model": None}, {"model": "Opus"}, {"model": {}},
@@ -250,19 +250,21 @@ class ModelPartTest(unittest.TestCase):
 
     def test_control_characters_are_dropped(self):
         session = {"model": {"display_name": "Op\033[2Jus\n"}}
-        self.assertEqual(statusline.model_part(session), "\033[35mOp[2Jus\033[0m")
+        self.assertEqual(statusline.model_part(session), "\033[38;5;245mOp[2Jus\033[0m")
 
     def test_other_spaces_are_plain_spaces(self):
         # A no-break space is not isprintable(), but must not join the words.
         session = {"model": {"display_name": " Opus 5.5 "}}
-        self.assertEqual(statusline.model_part(session), "\033[35mOpus 5.5\033[0m")
+        self.assertEqual(statusline.model_part(session), "\033[38;5;245mOpus 5.5\033[0m")
 
-    def test_status_line_puts_the_model_between_account_and_directory(self):
+    def test_status_line_has_the_model_on_the_right_not_the_left(self):
         session = {"cwd": "/a", "model": {"display_name": "Opus 5.5"}}
         with mock.patch.object(statusline, "account_part", return_value="(acct)"), mock.patch.dict(
             os.environ, {"COLUMNS": ""}
         ):
-            self.assertEqual(statusline.status_line(session), "(acct) \033[35mOpus 5.5\033[0m \033[01;34m/a\033[00m")
+            self.assertEqual(
+                statusline.status_line(session), "(acct) \033[01;34m/a\033[00m  \033[38;5;245mOpus 5.5\033[0m"
+            )
 
 
 class ProfileNameTest(ProfileTestCase):
@@ -1212,6 +1214,20 @@ class RightPartTest(unittest.TestCase):
             statusline.right_part(self.SESSION, NOW),
             f"{GREY}ctx 46%{RESET}  {YELLOW}cache cold{RESET}  {WHITE}12% (4d 0h){RESET}",
         )
+
+    def test_model_then_context_then_cache_then_quota(self):
+        session = {"model": {"display_name": "Opus 5.5"}, **self.SESSION}
+        self.assertEqual(
+            statusline.right_part(session, NOW),
+            f"{GREY}Opus 5.5{RESET}  {GREY}ctx 46%{RESET}  {YELLOW}cache cold{RESET}  {WHITE}12% (4d 0h){RESET}",
+        )
+
+    def test_a_bug_in_the_model_costs_only_the_model(self):
+        err = io.StringIO()
+        with mock.patch.object(statusline, "model_part", side_effect=RuntimeError("boom")), contextlib.redirect_stderr(err):
+            right = statusline.right_part(self.SESSION, NOW)
+        self.assertEqual(right, f"{GREY}ctx 46%{RESET}  {YELLOW}cache cold{RESET}  {WHITE}12% (4d 0h){RESET}")
+        self.assertIn("RuntimeError: boom", err.getvalue())
 
     def test_missing_parts_leave_no_gap(self):
         self.assertEqual(statusline.right_part({"context_window": {"used_percentage": 46}}, NOW), f"{GREY}ctx 46%{RESET}")

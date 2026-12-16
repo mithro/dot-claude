@@ -3,14 +3,13 @@
 # requires-python = ">=3.10"
 # dependencies = []
 # ///
-"""Claude Code status line: account, profile, model, cwd; context, cache, quota used.
+"""Claude Code status line: account, profile, cwd; model, context, cache, quota used.
 
-Prints e.g. `(me@mith.ro / work) Opus 5.5 /home/tim/local`, and at the
-right of the row `ctx↻ 46% (183k/400k)  cache↻ 12:04PM  5h 24% (2h 14m) 7d 12% (4d 9h)`.
+Prints e.g. `(me@mith.ro / work) /home/tim/local`, and at the right of the
+row `Opus 5.5  ctx↻ 46% (183k/400k)  cache↻ 12:04PM  5h 24% (2h 14m) 7d 12% (4d 9h)`.
 The
 working directory comes from the session JSON on stdin
-(workspace.current_dir, then cwd), and so does the model (model.display_name,
-then model.id; left out when there is neither).
+(workspace.current_dir, then cwd).
 
 The profile is claude-profile's name for the config directory the session
 runs in: $CLAUDE_PROFILE, which claude-profile sets in a session it starts,
@@ -20,7 +19,7 @@ so the account alone does not say which settings and plugins are loaded.
 
 In an account's own profile (the profile named as the account, `me@mith.ro`,
 or dashed, `me-mith-ro`) the profile is not repeated: the line is
-`(⌂me@mith.ro) Opus 5.5 /home/tim/local`, with the mark claude-profile's picker
+`(⌂me@mith.ro) /home/tim/local`, with the mark claude-profile's picker
 gives that profile.
 
 Claude Code pipes session JSON to a status line command on stdin, but that
@@ -46,7 +45,8 @@ claude-profile's other tools.
 
 The right of the row is all from the session JSON, and each part is left out
 when Claude Code did not send it (most are missing until the session's first
-API response). `ctx` is context_window.used_percentage, how full the context
+API response). First the model: model.display_name, else model.id, in the
+grey of the context and the cache. `ctx` is context_window.used_percentage, how full the context
 window is, and then in brackets the tokens in it, in thousands (from
 context_window.current_usage), over the limit that is a percentage of: green
 when it is the model's whole context window (context_window_size), cyan when
@@ -482,9 +482,6 @@ LIMIT_LESS_COLOUR = "36"
 # On the `ctx` when Claude Code compacts the context at that limit by itself,
 # and on the `cache` when it compacts a long conversation left idle.
 COMPACT_MARK = "\u21bb"  # ↻ CLOCKWISE OPEN CIRCLE ARROW
-# The model, between the account and the directory: magenta, a colour none of
-# the fixed ones (the directory's bold blue, the right of the row's) is.
-MODEL_COLOUR = "35"
 # Claude Code's managed settings on Linux; they win over every other file.
 MANAGED_SETTINGS = pathlib.Path("/etc/claude-code/managed-settings.json")
 USED_HIGH = (75, WARNING_COLOUR)  # percent used, at or over which: yellow
@@ -753,6 +750,26 @@ def limit_in_use(tokens: int, used: float, size: float | None) -> int | None:
     return int(point + 0.5)
 
 
+def model_part(session: object) -> str:
+    """The session's model, e.g. `Opus 5.5`; "" when the session JSON has none.
+
+    model.display_name, else model.id. Control characters are dropped, as
+    from the profile's name, but any other space (a no-break space) is written
+    as a plain one first, so the words do not run together.
+    """
+    model = session.get("model") if isinstance(session, dict) else None
+    if not isinstance(model, dict):
+        return ""
+    for key in ("display_name", "id"):
+        name = model.get(key)
+        if not isinstance(name, str):
+            continue
+        name = printable("".join(" " if unicodedata.category(ch) == "Zs" else ch for ch in name)).strip()
+        if name:
+            return tinted(name, CONTEXT_COLOUR)
+    return ""
+
+
 def context_part(session: object, compacts: bool = False) -> str:
     """How full the context window is, e.g. `ctx 46% (183k/400k)`; "" before Claude Code knows.
 
@@ -867,9 +884,10 @@ def has_object(session: object, key: str) -> bool:
 
 
 def right_part(session: object, now: float) -> str:
-    """The context, the cache and the quota, each only if the session has it."""
+    """The model, the context, the cache and the quota, each only if the session has it."""
     parts = []
     for part in (
+        lambda: model_part(session),
         # The settings are read only for a part the session has.
         lambda: context_part(session, has_object(session, "context_window") and auto_compact_on(session)),
         lambda: cache_part(session, now, has_object(session, "prompt_cache") and idle_compaction_on(session)),
@@ -882,30 +900,8 @@ def right_part(session: object, now: float) -> str:
     return GAP.join(part for part in parts if part)
 
 
-def model_part(session: object) -> str:
-    """The session's model, e.g. `Opus 5.5`; "" when the session JSON has none.
-
-    model.display_name, else model.id. Control characters are dropped, as
-    from the profile's name, but any other space (a no-break space) is written
-    as a plain one first, so the words do not run together.
-    """
-    model = session.get("model") if isinstance(session, dict) else None
-    if not isinstance(model, dict):
-        return ""
-    for key in ("display_name", "id"):
-        name = model.get(key)
-        if not isinstance(name, str):
-            continue
-        name = printable("".join(" " if unicodedata.category(ch) == "Zs" else ch for ch in name)).strip()
-        if name:
-            return tinted(name, MODEL_COLOUR)
-    return ""
-
-
 def status_line(session: object) -> str:
-    left = " ".join(
-        part for part in (account_part(), model_part(session), cwd_part(session_cwd(session))) if part
-    )
+    left = f"{account_part()} {cwd_part(session_cwd(session))}"
     return layout(left, right_part(session, time.time()), terminal_columns())
 
 
