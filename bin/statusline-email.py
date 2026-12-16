@@ -3,10 +3,10 @@
 # requires-python = ">=3.10"
 # dependencies = []
 # ///
-"""Claude Code status line: account, profile, cwd; context, cache, quota used.
+"""Claude Code status line: account, profile, cwd; model, context, cache, quota used.
 
 Prints e.g. `(me@mith.ro / work) /home/tim/local`, and at the right of the
-row `ctx↻ 46% (183k/400k)  cache↻ 12:04PM  5h 24% (2h 14m) 7d 12% (4d 9h)`.
+row `o55  ctx↻ 46% (183k/400k)  cache↻ 12:04PM  5h 24% (2h 14m) 7d 12% (4d 9h)`.
 The
 working directory comes from the session JSON on stdin
 (workspace.current_dir, then cwd).
@@ -45,8 +45,11 @@ claude-profile's other tools.
 
 The right of the row is all from the session JSON, and each part is left out
 when Claude Code did not send it (most are missing until the session's first
-API response). `ctx` is context_window.used_percentage, how full the context
-window is, and then in brackets the tokens in it, in thousands (from
+API response). First the model, short: `o55` for claude-opus-5-5 (Opus 5.5),
+`f52` for Fable 5.2, in the family's light colour (MODEL_COLOURS); a model
+that is not Claude's is shown by its whole id, in white. `ctx` is
+context_window.used_percentage, how full the context window is, and then in
+brackets the tokens in it, in thousands (from
 context_window.current_usage), over the limit that is a percentage of: green
 when it is the model's whole context window (context_window_size), cyan when
 Claude Code works to less. Claude Code does not send that limit, so it is
@@ -92,6 +95,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import signal
 import stat
 import subprocess
@@ -749,6 +753,88 @@ def limit_in_use(tokens: int, used: float, size: float | None) -> int | None:
     return int(point + 0.5)
 
 
+# The colour of each Claude model family's short name: light ones, so they
+# sit with the grey beside them and do not pass for an account's colour.
+# Mythos is the gold beside Fable's peach. Any other model is OTHER_MODEL_COLOUR.
+MODEL_COLOURS = {
+    "opus": "38;5;183",  # light plum
+    "sonnet": "38;5;157",  # pale green
+    "haiku": "38;5;117",  # sky blue
+    "fable": "38;5;223",  # pale peach
+    "mythos": "38;5;222",  # light gold
+}
+# A Claude family not in MODEL_COLOURS, and a model that is not Claude's: the
+# white of the quota.
+OTHER_MODEL_COLOUR = QUOTA_COLOUR
+# The most version numbers in a short name: a version is two or three.
+MODEL_VERSION_MAX = 3
+
+
+def model_short(name: str, is_id: bool = True) -> tuple[str, str] | None:
+    """`("o55", "opus")` from `claude-opus-5-5`; None if not a Claude model's.
+
+    Only the words after `claude` count, so a provider's region or account
+    before it (`arn:aws:bedrock:us-east-2:...claude-opus-5-5`) is left out.
+    The family's initial, then the version's numbers: the first run of one or
+    two digit words, so a date (`-20250514`), a `[1m]` and a provider's
+    `-v1:0` are left out too, wherever the family is (`claude-3-5-sonnet` is
+    `s35`). The family is one of MODEL_COLOURS, or else the first word.
+
+    An id without `claude` is not a Claude model's: a Qwen's, a GPT's, or
+    `llama-3-haiku-8b`. Not `is_id`, a display name (`Opus 5.5`) may lack
+    it, but then must name a family in MODEL_COLOURS.
+    """
+    words = [word for word in re.split(r"[^a-z0-9]+", name.lower().split("[")[0].split("(")[0]) if word]
+    claude = "claude" in words
+    if claude:
+        words = words[words.index("claude") + 1 :]
+    elif is_id:
+        return None
+    family = next((word for word in words if word in MODEL_COLOURS), None)
+    if family is None and claude:
+        family = next((word for word in words if word.isalpha()), None)
+    versions = []
+    for word in words:
+        if re.fullmatch(r"[0-9]{1,2}", word):
+            versions.append(word)
+        elif versions:
+            break
+    if family is None or not versions:
+        return None
+    return family[0] + "".join(versions[:MODEL_VERSION_MAX]), family
+
+
+def model_part(session: object) -> str:
+    """The session's model, e.g. `o55` for Opus 5.5; "" when the session JSON has none.
+
+    Short (model_short), in its family's colour, from model.id. An id that
+    does not shorten is shown whole, in white, whatever the display_name: a
+    session whose opus alias runs a Qwen (tt-claude) must not show as Opus.
+    Only without an id is model.display_name used, the same way. Control
+    characters are dropped, as from the profile's name, but any other space
+    (a no-break space) is written as a plain one first, so the words do not
+    run together.
+    """
+    model = session.get("model") if isinstance(session, dict) else None
+    if not isinstance(model, dict):
+        return ""
+    names = {}
+    for key in ("id", "display_name"):
+        name = model.get(key)
+        if isinstance(name, str):
+            name = printable("".join(" " if unicodedata.category(ch) == "Zs" else ch for ch in name)).strip()
+            if name:
+                names[key] = name
+    key = "id" if "id" in names else "display_name" if "display_name" in names else None
+    if key is None:
+        return ""
+    short = model_short(names[key], is_id=key == "id")
+    if short is None:
+        return tinted(names[key], OTHER_MODEL_COLOUR)
+    text, family = short
+    return tinted(text, MODEL_COLOURS.get(family, OTHER_MODEL_COLOUR))
+
+
 def context_part(session: object, compacts: bool = False) -> str:
     """How full the context window is, e.g. `ctx 46% (183k/400k)`; "" before Claude Code knows.
 
@@ -863,9 +949,10 @@ def has_object(session: object, key: str) -> bool:
 
 
 def right_part(session: object, now: float) -> str:
-    """The context, the cache and the quota, each only if the session has it."""
+    """The model, the context, the cache and the quota, each only if the session has it."""
     parts = []
     for part in (
+        lambda: model_part(session),
         # The settings are read only for a part the session has.
         lambda: context_part(session, has_object(session, "context_window") and auto_compact_on(session)),
         lambda: cache_part(session, now, has_object(session, "prompt_cache") and idle_compaction_on(session)),
