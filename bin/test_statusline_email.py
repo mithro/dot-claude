@@ -230,17 +230,60 @@ class ClaudeProfileColourTest(ProfileTestCase):
 
 
 class ModelPartTest(unittest.TestCase):
-    """The model, from the session JSON's model object."""
+    """The model, from the session JSON's model object: short, in its family's colour."""
 
-    def test_display_name(self):
-        session = {"model": {"id": "claude-opus-5-5", "display_name": "Opus 5.5"}}
-        self.assertEqual(statusline.model_part(session), "\033[38;5;245mOpus 5.5\033[0m")
+    def part(self, **model):
+        return statusline.model_part({"model": model})
 
-    def test_id_when_no_display_name(self):
-        for model in ({"id": "claude-opus-5-5"}, {"id": "claude-opus-5-5", "display_name": ""},
-                      {"id": "claude-opus-5-5", "display_name": None}):
+    def test_short_names_in_family_colours(self):
+        for model_id, shown in (
+            ("claude-opus-5-5", "\033[38;5;183mo55\033[0m"),
+            ("claude-fable-5-2", "\033[38;5;223mf52\033[0m"),
+            ("claude-sonnet-5-5", "\033[38;5;152ms55\033[0m"),
+            ("claude-haiku-5-5", "\033[38;5;157mh55\033[0m"),
+        ):
+            with self.subTest(model_id=model_id):
+                self.assertEqual(self.part(id=model_id), shown)
+
+    def test_suffixes_and_older_ids(self):
+        for model_id, short in (
+            ("claude-opus-5-5[1m]", "o55"),
+            ("claude-sonnet-4-20250514", "s4"),
+            ("claude-opus-4-1-20250805", "o41"),
+            ("claude-3-5-sonnet-20241022", "s35"),
+            ("us.anthropic.claude-opus-5-5-v1:0", "o55"),
+            ("claude-opus-5-5@20260101", "o55"),
+            ("CLAUDE-OPUS-5-5", "o55"),
+        ):
+            with self.subTest(model_id=model_id):
+                self.assertEqual(statusline.model_short(model_id), (short, "opus" if "opus" in model_id.lower() else "sonnet"))
+
+    def test_id_wins_over_display_name(self):
+        self.assertEqual(self.part(id="claude-opus-5-5", display_name="Something"), "\033[38;5;183mo55\033[0m")
+
+    def test_display_name_when_the_id_does_not_parse(self):
+        for model in ({"display_name": "Opus 5.5"}, {"id": "", "display_name": "Opus 5.5 (1M context)"},
+                      {"id": None, "display_name": "Opus 5.5"}):
             with self.subTest(model=model):
-                self.assertEqual(statusline.model_part({"model": model}), "\033[38;5;245mclaude-opus-5-5\033[0m")
+                self.assertEqual(statusline.model_part({"model": model}), "\033[38;5;183mo55\033[0m")
+
+    def test_unknown_claude_family_is_short_and_grey(self):
+        self.assertEqual(self.part(id="claude-mythos-6-0"), "\033[38;5;245mm60\033[0m")
+
+    def test_other_models_are_shown_whole_in_grey(self):
+        # Not guessed at: tt-claude runs a Qwen, and `q38` would say nothing.
+        for model, shown in (
+            ({"id": "qwen3.8-27b", "display_name": "Qwen3.8-27B"}, "Qwen3.8-27B"),
+            ({"id": "gpt-4o"}, "gpt-4o"),
+            ({"id": "llama-3-70b"}, "llama-3-70b"),
+            ({"id": "claude-opus"}, "claude-opus"),
+            ({"display_name": "Opus"}, "Opus"),
+        ):
+            with self.subTest(model=model):
+                self.assertEqual(statusline.model_part({"model": model}), f"\033[38;5;245m{shown}\033[0m")
+
+    def test_long_versions_are_cut(self):
+        self.assertEqual(statusline.model_short("claude-opus-" + "5-" * 1000), ("o555", "opus"))
 
     def test_nothing_without_a_model(self):
         for session in (None, "x", [], {}, {"model": None}, {"model": "Opus"}, {"model": {}},
@@ -249,21 +292,20 @@ class ModelPartTest(unittest.TestCase):
                 self.assertEqual(statusline.model_part(session), "")
 
     def test_control_characters_are_dropped(self):
-        session = {"model": {"display_name": "Op\033[2Jus\n"}}
-        self.assertEqual(statusline.model_part(session), "\033[38;5;245mOp[2Jus\033[0m")
+        self.assertEqual(self.part(display_name="Op\033[2Jus\n"), "\033[38;5;245mOp[2Jus\033[0m")
 
     def test_other_spaces_are_plain_spaces(self):
         # A no-break space is not isprintable(), but must not join the words.
-        session = {"model": {"display_name": " Opus 5.5 "}}
-        self.assertEqual(statusline.model_part(session), "\033[38;5;245mOpus 5.5\033[0m")
+        self.assertEqual(self.part(display_name="\u00a0Qwen\u00a03.8\u2003"), "\033[38;5;245mQwen 3.8\033[0m")
+        self.assertEqual(self.part(display_name="Opus\u00a05.5"), "\033[38;5;183mo55\033[0m")
 
     def test_status_line_has_the_model_on_the_right_not_the_left(self):
-        session = {"cwd": "/a", "model": {"display_name": "Opus 5.5"}}
+        session = {"cwd": "/a", "model": {"id": "claude-opus-5-5", "display_name": "Opus 5.5"}}
         with mock.patch.object(statusline, "account_part", return_value="(acct)"), mock.patch.dict(
             os.environ, {"COLUMNS": ""}
         ):
             self.assertEqual(
-                statusline.status_line(session), "(acct) \033[01;34m/a\033[00m  \033[38;5;245mOpus 5.5\033[0m"
+                statusline.status_line(session), "(acct) \033[01;34m/a\033[00m  \033[38;5;183mo55\033[0m"
             )
 
 
@@ -1216,10 +1258,10 @@ class RightPartTest(unittest.TestCase):
         )
 
     def test_model_then_context_then_cache_then_quota(self):
-        session = {"model": {"display_name": "Opus 5.5"}, **self.SESSION}
+        session = {"model": {"id": "claude-opus-5-5"}, **self.SESSION}
         self.assertEqual(
             statusline.right_part(session, NOW),
-            f"{GREY}Opus 5.5{RESET}  {GREY}ctx 46%{RESET}  {YELLOW}cache cold{RESET}  {WHITE}12% (4d 0h){RESET}",
+            f"\033[38;5;183mo55{RESET}  {GREY}ctx 46%{RESET}  {YELLOW}cache cold{RESET}  {WHITE}12% (4d 0h){RESET}",
         )
 
     def test_a_bug_in_the_model_costs_only_the_model(self):

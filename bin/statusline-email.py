@@ -6,7 +6,7 @@
 """Claude Code status line: account, profile, cwd; model, context, cache, quota used.
 
 Prints e.g. `(me@mith.ro / work) /home/tim/local`, and at the right of the
-row `Opus 5.5  ctx↻ 46% (183k/400k)  cache↻ 12:04PM  5h 24% (2h 14m) 7d 12% (4d 9h)`.
+row `o55  ctx↻ 46% (183k/400k)  cache↻ 12:04PM  5h 24% (2h 14m) 7d 12% (4d 9h)`.
 The
 working directory comes from the session JSON on stdin
 (workspace.current_dir, then cwd).
@@ -45,8 +45,9 @@ claude-profile's other tools.
 
 The right of the row is all from the session JSON, and each part is left out
 when Claude Code did not send it (most are missing until the session's first
-API response). First the model: model.display_name, else model.id, in the
-grey of the context and the cache. `ctx` is context_window.used_percentage, how full the context
+API response). First the model, short: `o55` for claude-opus-5-5 (Opus 5.5),
+`f52` for Fable 5.2, in the family's light colour (MODEL_COLOURS); a model
+that is not Claude's is shown by its whole name, in grey. `ctx` is context_window.used_percentage, how full the context
 window is, and then in brackets the tokens in it, in thousands (from
 context_window.current_usage), over the limit that is a percentage of: green
 when it is the model's whole context window (context_window_size), cyan when
@@ -93,6 +94,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import signal
 import stat
 import subprocess
@@ -750,23 +752,66 @@ def limit_in_use(tokens: int, used: float, size: float | None) -> int | None:
     return int(point + 0.5)
 
 
-def model_part(session: object) -> str:
-    """The session's model, e.g. `Opus 5.5`; "" when the session JSON has none.
+# The colour of each Claude model family's short name: light ones, so they
+# sit with the grey beside them and do not pass for an account's colour. A
+# family not here is grey.
+MODEL_COLOURS = {"opus": "38;5;183", "sonnet": "38;5;152", "haiku": "38;5;157", "fable": "38;5;223"}
+# The most version numbers in a short name: a version is two or three.
+MODEL_VERSION_MAX = 3
 
-    model.display_name, else model.id. Control characters are dropped, as
+
+def model_short(name: str) -> tuple[str, str] | None:
+    """`("o55", "opus")` from `claude-opus-5-5` or `Opus 5.5`; None if not a Claude model's.
+
+    The family's initial, then the version's numbers: the first run of one or
+    two digit words, so a date (`-20250514`), a `[1m]` and a provider's
+    `-v1:0` are left out, wherever the family is (`claude-3-5-sonnet` is
+    `s35`). The family is one of MODEL_COLOURS, or the first word after
+    `claude`. Any other name (a Qwen's, a GPT's) is not guessed at.
+    """
+    words = [word for word in re.split(r"[^a-z0-9]+", name.lower().split("[")[0].split("(")[0]) if word]
+    family = next((word for word in words if word in MODEL_COLOURS), None)
+    if family is None and "claude" in words:
+        after = words[words.index("claude") + 1 :]
+        family = next((word for word in after if word.isalpha()), None)
+    versions = []
+    for word in words:
+        if re.fullmatch(r"[0-9]{1,2}", word):
+            versions.append(word)
+        elif versions:
+            break
+    if family is None or not versions:
+        return None
+    return family[0] + "".join(versions[:MODEL_VERSION_MAX]), family
+
+
+def model_part(session: object) -> str:
+    """The session's model, e.g. `o55` for Opus 5.5; "" when the session JSON has none.
+
+    Short (model_short), from model.id, else model.display_name, in its
+    family's colour. A model whose name does not shorten is shown whole, its
+    display_name else its id, in grey. Control characters are dropped, as
     from the profile's name, but any other space (a no-break space) is written
     as a plain one first, so the words do not run together.
     """
     model = session.get("model") if isinstance(session, dict) else None
     if not isinstance(model, dict):
         return ""
-    for key in ("display_name", "id"):
+    names = {}
+    for key in ("id", "display_name"):
         name = model.get(key)
-        if not isinstance(name, str):
-            continue
-        name = printable("".join(" " if unicodedata.category(ch) == "Zs" else ch for ch in name)).strip()
-        if name:
-            return tinted(name, CONTEXT_COLOUR)
+        if isinstance(name, str):
+            name = printable("".join(" " if unicodedata.category(ch) == "Zs" else ch for ch in name)).strip()
+            if name:
+                names[key] = name
+    for key in ("id", "display_name"):
+        short = model_short(names[key]) if key in names else None
+        if short is not None:
+            text, family = short
+            return tinted(text, MODEL_COLOURS.get(family, CONTEXT_COLOUR))
+    for key in ("display_name", "id"):
+        if key in names:
+            return tinted(names[key], CONTEXT_COLOUR)
     return ""
 
 
