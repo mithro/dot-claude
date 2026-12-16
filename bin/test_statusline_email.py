@@ -255,12 +255,21 @@ class ModelPartTest(unittest.TestCase):
             ("us.anthropic.claude-opus-5-5-v1:0", "o55"),
             ("claude-opus-5-5@20260101", "o55"),
             ("CLAUDE-OPUS-5-5", "o55"),
+            ("arn:aws:bedrock:us-east-2:123456789012:inference-profile/us.anthropic.claude-opus-5-5-v1:0", "o55"),
+            ("bedrock/us-west-2/anthropic.claude-opus-5-5", "o55"),
+            ("anthropic/claude-3.5-sonnet", "s35"),
         ):
             with self.subTest(model_id=model_id):
                 self.assertEqual(statusline.model_short(model_id), (short, "opus" if "opus" in model_id.lower() else "sonnet"))
 
     def test_id_wins_over_display_name(self):
         self.assertEqual(self.part(id="claude-opus-5-5", display_name="Something"), "\033[38;5;183mo55\033[0m")
+
+    def test_a_non_claude_id_is_not_hidden_by_a_claude_display_name(self):
+        # tt-claude points Claude Code's opus/sonnet/haiku aliases at a Qwen.
+        for display_name in ("Opus 5.5", "Opus", "Sonnet 5.5"):
+            with self.subTest(display_name=display_name):
+                self.assertEqual(self.part(id="qwen3.8-27b", display_name=display_name), "\033[37mqwen3.8-27b\033[0m")
 
     def test_display_name_when_the_id_does_not_parse(self):
         for model in ({"display_name": "Opus 5.5"}, {"id": "", "display_name": "Opus 5.5 (1M context)"},
@@ -277,9 +286,13 @@ class ModelPartTest(unittest.TestCase):
     def test_other_models_are_shown_whole_in_white(self):
         # Not guessed at: tt-claude runs a Qwen, and `q38` would say nothing.
         for model, shown in (
-            ({"id": "qwen3.8-27b", "display_name": "Qwen3.8-27B"}, "Qwen3.8-27B"),
+            ({"id": "qwen3.8-27b", "display_name": "Qwen3.8-27B"}, "qwen3.8-27b"),
+            ({"display_name": "Qwen3.8-27B"}, "Qwen3.8-27B"),
             ({"id": "gpt-4o"}, "gpt-4o"),
             ({"id": "llama-3-70b"}, "llama-3-70b"),
+            ({"id": "llama-3-haiku-8b"}, "llama-3-haiku-8b"),
+            ({"id": "opus-mt-en-de"}, "opus-mt-en-de"),
+            ({"display_name": "Llama 3"}, "Llama 3"),
             ({"id": "claude-opus"}, "claude-opus"),
             ({"display_name": "Opus"}, "Opus"),
         ):

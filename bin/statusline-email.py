@@ -47,8 +47,9 @@ The right of the row is all from the session JSON, and each part is left out
 when Claude Code did not send it (most are missing until the session's first
 API response). First the model, short: `o55` for claude-opus-5-5 (Opus 5.5),
 `f52` for Fable 5.2, in the family's light colour (MODEL_COLOURS); a model
-that is not Claude's is shown by its whole name, in white. `ctx` is context_window.used_percentage, how full the context
-window is, and then in brackets the tokens in it, in thousands (from
+that is not Claude's is shown by its whole id, in white. `ctx` is
+context_window.used_percentage, how full the context window is, and then in
+brackets the tokens in it, in thousands (from
 context_window.current_usage), over the limit that is a percentage of: green
 when it is the model's whole context window (context_window_size), cyan when
 Claude Code works to less. Claude Code does not send that limit, so it is
@@ -769,20 +770,29 @@ OTHER_MODEL_COLOUR = QUOTA_COLOUR
 MODEL_VERSION_MAX = 3
 
 
-def model_short(name: str) -> tuple[str, str] | None:
-    """`("o55", "opus")` from `claude-opus-5-5` or `Opus 5.5`; None if not a Claude model's.
+def model_short(name: str, is_id: bool = True) -> tuple[str, str] | None:
+    """`("o55", "opus")` from `claude-opus-5-5`; None if not a Claude model's.
 
+    Only the words after `claude` count, so a provider's region or account
+    before it (`arn:aws:bedrock:us-east-2:...claude-opus-5-5`) is left out.
     The family's initial, then the version's numbers: the first run of one or
     two digit words, so a date (`-20250514`), a `[1m]` and a provider's
-    `-v1:0` are left out, wherever the family is (`claude-3-5-sonnet` is
-    `s35`). The family is one of MODEL_COLOURS, or the first word after
-    `claude`. Any other name (a Qwen's, a GPT's) is not guessed at.
+    `-v1:0` are left out too, wherever the family is (`claude-3-5-sonnet` is
+    `s35`). The family is one of MODEL_COLOURS, or else the first word.
+
+    An id without `claude` is not a Claude model's: a Qwen's, a GPT's, or
+    `llama-3-haiku-8b`. Not `is_id`, a display name (`Opus 5.5`) may lack
+    it, but then must name a family in MODEL_COLOURS.
     """
     words = [word for word in re.split(r"[^a-z0-9]+", name.lower().split("[")[0].split("(")[0]) if word]
+    claude = "claude" in words
+    if claude:
+        words = words[words.index("claude") + 1 :]
+    elif is_id:
+        return None
     family = next((word for word in words if word in MODEL_COLOURS), None)
-    if family is None and "claude" in words:
-        after = words[words.index("claude") + 1 :]
-        family = next((word for word in after if word.isalpha()), None)
+    if family is None and claude:
+        family = next((word for word in words if word.isalpha()), None)
     versions = []
     for word in words:
         if re.fullmatch(r"[0-9]{1,2}", word):
@@ -797,11 +807,13 @@ def model_short(name: str) -> tuple[str, str] | None:
 def model_part(session: object) -> str:
     """The session's model, e.g. `o55` for Opus 5.5; "" when the session JSON has none.
 
-    Short (model_short), from model.id, else model.display_name, in its
-    family's colour. A model whose name does not shorten is shown whole, its
-    display_name else its id, in white. Control characters are dropped, as
-    from the profile's name, but any other space (a no-break space) is written
-    as a plain one first, so the words do not run together.
+    Short (model_short), in its family's colour, from model.id. An id that
+    does not shorten is shown whole, in white, whatever the display_name: a
+    session whose opus alias runs a Qwen (tt-claude) must not show as Opus.
+    Only without an id is model.display_name used, the same way. Control
+    characters are dropped, as from the profile's name, but any other space
+    (a no-break space) is written as a plain one first, so the words do not
+    run together.
     """
     model = session.get("model") if isinstance(session, dict) else None
     if not isinstance(model, dict):
@@ -813,15 +825,14 @@ def model_part(session: object) -> str:
             name = printable("".join(" " if unicodedata.category(ch) == "Zs" else ch for ch in name)).strip()
             if name:
                 names[key] = name
-    for key in ("id", "display_name"):
-        short = model_short(names[key]) if key in names else None
-        if short is not None:
-            text, family = short
-            return tinted(text, MODEL_COLOURS.get(family, OTHER_MODEL_COLOUR))
-    for key in ("display_name", "id"):
-        if key in names:
-            return tinted(names[key], OTHER_MODEL_COLOUR)
-    return ""
+    key = "id" if "id" in names else "display_name" if "display_name" in names else None
+    if key is None:
+        return ""
+    short = model_short(names[key], is_id=key == "id")
+    if short is None:
+        return tinted(names[key], OTHER_MODEL_COLOUR)
+    text, family = short
+    return tinted(text, MODEL_COLOURS.get(family, OTHER_MODEL_COLOUR))
 
 
 def context_part(session: object, compacts: bool = False) -> str:
