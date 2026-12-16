@@ -252,6 +252,11 @@ class ModelPartTest(unittest.TestCase):
         session = {"model": {"display_name": "Op\033[2Jus\n"}}
         self.assertEqual(statusline.model_part(session), "\033[35mOp[2Jus\033[0m")
 
+    def test_other_spaces_are_plain_spaces(self):
+        # A no-break space is not isprintable(), but must not join the words.
+        session = {"model": {"display_name": " Opus 5.5 "}}
+        self.assertEqual(statusline.model_part(session), "\033[35mOpus 5.5\033[0m")
+
     def test_status_line_puts_the_model_between_account_and_directory(self):
         session = {"cwd": "/a", "model": {"display_name": "Opus 5.5"}}
         with mock.patch.object(statusline, "account_part", return_value="(acct)"), mock.patch.dict(

@@ -5,8 +5,8 @@
 # ///
 """Claude Code status line: account, profile, model, cwd; context, cache, quota used.
 
-Prints e.g. `(me@mith.ro / work) Opus 5.5 /home/tim/local`, and at the right of the
-row `ctx↻ 46% (183k/400k)  cache↻ 12:04PM  5h 24% (2h 14m) 7d 12% (4d 9h)`.
+Prints e.g. `(me@mith.ro / work) Opus 5.5 /home/tim/local`, and at the
+right of the row `ctx↻ 46% (183k/400k)  cache↻ 12:04PM  5h 24% (2h 14m) 7d 12% (4d 9h)`.
 The
 working directory comes from the session JSON on stdin
 (workspace.current_dir, then cwd), and so does the model (model.display_name,
@@ -20,7 +20,7 @@ so the account alone does not say which settings and plugins are loaded.
 
 In an account's own profile (the profile named as the account, `me@mith.ro`,
 or dashed, `me-mith-ro`) the profile is not repeated: the line is
-`(⌂me@mith.ro) /home/tim/local`, with the mark claude-profile's picker
+`(⌂me@mith.ro) Opus 5.5 /home/tim/local`, with the mark claude-profile's picker
 gives that profile.
 
 Claude Code pipes session JSON to a status line command on stdin, but that
@@ -482,8 +482,8 @@ LIMIT_LESS_COLOUR = "36"
 # On the `ctx` when Claude Code compacts the context at that limit by itself,
 # and on the `cache` when it compacts a long conversation left idle.
 COMPACT_MARK = "\u21bb"  # ↻ CLOCKWISE OPEN CIRCLE ARROW
-# The model, between the account and the directory: magenta, a colour neither
-# the directory (bold blue) nor the right of the row uses.
+# The model, between the account and the directory: magenta, a colour none of
+# the fixed ones (the directory's bold blue, the right of the row's) is.
 MODEL_COLOUR = "35"
 # Claude Code's managed settings on Linux; they win over every other file.
 MANAGED_SETTINGS = pathlib.Path("/etc/claude-code/managed-settings.json")
@@ -886,14 +886,17 @@ def model_part(session: object) -> str:
     """The session's model, e.g. `Opus 5.5`; "" when the session JSON has none.
 
     model.display_name, else model.id. Control characters are dropped, as
-    from the profile's name.
+    from the profile's name, but any other space (a no-break space) is written
+    as a plain one first, so the words do not run together.
     """
     model = session.get("model") if isinstance(session, dict) else None
     if not isinstance(model, dict):
         return ""
     for key in ("display_name", "id"):
         name = model.get(key)
-        name = printable(name).strip() if isinstance(name, str) else ""
+        if not isinstance(name, str):
+            continue
+        name = printable("".join(" " if unicodedata.category(ch) == "Zs" else ch for ch in name)).strip()
         if name:
             return tinted(name, MODEL_COLOUR)
     return ""
