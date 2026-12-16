@@ -239,8 +239,8 @@ class ModelPartTest(unittest.TestCase):
         for model_id, shown in (
             ("claude-opus-5-5", "\033[38;5;183mo55\033[0m"),
             ("claude-fable-5-2", "\033[38;5;223mf52\033[0m"),
-            ("claude-sonnet-5-5", "\033[38;5;152ms55\033[0m"),
-            ("claude-haiku-5-5", "\033[38;5;157mh55\033[0m"),
+            ("claude-sonnet-5-5", "\033[38;5;157ms55\033[0m"),
+            ("claude-haiku-5-5", "\033[38;5;117mh55\033[0m"),
             ("claude-mythos-6-0", "\033[38;5;222mm60\033[0m"),
         ):
             with self.subTest(model_id=model_id):

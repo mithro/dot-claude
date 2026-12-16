@@ -757,8 +757,8 @@ def limit_in_use(tokens: int, used: float, size: float | None) -> int | None:
 # Mythos is the gold beside Fable's peach. Any other model is OTHER_MODEL_COLOUR.
 MODEL_COLOURS = {
     "opus": "38;5;183",  # light plum
-    "sonnet": "38;5;152",  # pale cyan
-    "haiku": "38;5;157",  # pale green
+    "sonnet": "38;5;157",  # pale green
+    "haiku": "38;5;117",  # sky blue
     "fable": "38;5;223",  # pale peach
     "mythos": "38;5;222",  # light gold
 }
