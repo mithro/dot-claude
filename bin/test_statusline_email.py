@@ -229,6 +229,37 @@ class ClaudeProfileColourTest(ProfileTestCase):
         )
 
 
+class ModelPartTest(unittest.TestCase):
+    """The model, from the session JSON's model object."""
+
+    def test_display_name(self):
+        session = {"model": {"id": "claude-opus-5-5", "display_name": "Opus 5.5"}}
+        self.assertEqual(statusline.model_part(session), "\033[35mOpus 5.5\033[0m")
+
+    def test_id_when_no_display_name(self):
+        for model in ({"id": "claude-opus-5-5"}, {"id": "claude-opus-5-5", "display_name": ""},
+                      {"id": "claude-opus-5-5", "display_name": None}):
+            with self.subTest(model=model):
+                self.assertEqual(statusline.model_part({"model": model}), "\033[35mclaude-opus-5-5\033[0m")
+
+    def test_nothing_without_a_model(self):
+        for session in (None, "x", [], {}, {"model": None}, {"model": "Opus"}, {"model": {}},
+                        {"model": {"id": 5, "display_name": ["Opus"]}}, {"model": {"display_name": "  "}}):
+            with self.subTest(session=session):
+                self.assertEqual(statusline.model_part(session), "")
+
+    def test_control_characters_are_dropped(self):
+        session = {"model": {"display_name": "Op\033[2Jus\n"}}
+        self.assertEqual(statusline.model_part(session), "\033[35mOp[2Jus\033[0m")
+
+    def test_status_line_puts_the_model_between_account_and_directory(self):
+        session = {"cwd": "/a", "model": {"display_name": "Opus 5.5"}}
+        with mock.patch.object(statusline, "account_part", return_value="(acct)"), mock.patch.dict(
+            os.environ, {"COLUMNS": ""}
+        ):
+            self.assertEqual(statusline.status_line(session), "(acct) \033[35mOpus 5.5\033[0m \033[01;34m/a\033[00m")
+
+
 class ProfileNameTest(ProfileTestCase):
     """The profile shown beside the account."""
 

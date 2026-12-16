@@ -3,13 +3,14 @@
 # requires-python = ">=3.10"
 # dependencies = []
 # ///
-"""Claude Code status line: account, profile, cwd; context, cache, quota used.
+"""Claude Code status line: account, profile, model, cwd; context, cache, quota used.
 
-Prints e.g. `(me@mith.ro / work) /home/tim/local`, and at the right of the
+Prints e.g. `(me@mith.ro / work) Opus 5.5 /home/tim/local`, and at the right of the
 row `ctx↻ 46% (183k/400k)  cache↻ 12:04PM  5h 24% (2h 14m) 7d 12% (4d 9h)`.
 The
 working directory comes from the session JSON on stdin
-(workspace.current_dir, then cwd).
+(workspace.current_dir, then cwd), and so does the model (model.display_name,
+then model.id; left out when there is neither).
 
 The profile is claude-profile's name for the config directory the session
 runs in: $CLAUDE_PROFILE, which claude-profile sets in a session it starts,
@@ -481,6 +482,9 @@ LIMIT_LESS_COLOUR = "36"
 # On the `ctx` when Claude Code compacts the context at that limit by itself,
 # and on the `cache` when it compacts a long conversation left idle.
 COMPACT_MARK = "\u21bb"  # ↻ CLOCKWISE OPEN CIRCLE ARROW
+# The model, between the account and the directory: magenta, a colour neither
+# the directory (bold blue) nor the right of the row uses.
+MODEL_COLOUR = "35"
 # Claude Code's managed settings on Linux; they win over every other file.
 MANAGED_SETTINGS = pathlib.Path("/etc/claude-code/managed-settings.json")
 USED_HIGH = (75, WARNING_COLOUR)  # percent used, at or over which: yellow
@@ -878,8 +882,27 @@ def right_part(session: object, now: float) -> str:
     return GAP.join(part for part in parts if part)
 
 
+def model_part(session: object) -> str:
+    """The session's model, e.g. `Opus 5.5`; "" when the session JSON has none.
+
+    model.display_name, else model.id. Control characters are dropped, as
+    from the profile's name.
+    """
+    model = session.get("model") if isinstance(session, dict) else None
+    if not isinstance(model, dict):
+        return ""
+    for key in ("display_name", "id"):
+        name = model.get(key)
+        name = printable(name).strip() if isinstance(name, str) else ""
+        if name:
+            return tinted(name, MODEL_COLOUR)
+    return ""
+
+
 def status_line(session: object) -> str:
-    left = f"{account_part()} {cwd_part(session_cwd(session))}"
+    left = " ".join(
+        part for part in (account_part(), model_part(session), cwd_part(session_cwd(session))) if part
+    )
     return layout(left, right_part(session, time.time()), terminal_columns())
 
 
